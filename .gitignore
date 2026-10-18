@@ -1,0 +1,31 @@
+﻿# Dependencias y builds de Node / Next.js
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+out/
+
+# Entornos de Python y caché
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+**/.venv/
+.pytest_cache/
+**/.pytest_cache/
+
+# Binarios de Go
+services/core-api/api
+services/core-api/worker
+*.exe
+
+# Variables de entorno y secretos (NUNCA subir a GitHub)
+.env
+.env.*
+!.env.example
+**/.env.local
+
+# Datos locales y uploads
+data/
+statements_data/

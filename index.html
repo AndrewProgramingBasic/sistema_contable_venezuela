@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conciliación Fiscal · Prototipo</title>
+<!--
+  PROTOTIPO DE REFERENCIA PARA ANTIGRAVITY
+  - Tailwind CSS (CDN) + Alpine.js (CDN). Sin build.
+  - Los movimientos del perfil Personal son filas REALES extraídas por los parsers de
+    README_ARCHITECTURE.md (BDV 0102****0935, Mercantil 0105****5314).
+  - Facturas, perfil PyME, tasa BCV, UT y alícuotas municipales son DATOS DE DEMOSTRACIÓN.
+  - Las funciones de cálculo (settle, allocate, ivaSummary, municipal, islrPNR, islrPJ)
+    replican 1:1 las de internal/ledger e internal/tax en Go; úsalas como especificación de UI.
+  - Componentes sugeridos para Next.js: <ProfileSwitcher>, <RateBadges>, <BankPanel>,
+    <InvoicePanel>, <MatchBar>, <BridgeModal>, <CloseDashboard> (marcados con data-component).
+-->
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = { theme: { extend: { fontFamily: { sans: ['Inter','ui-sans-serif','system-ui','sans-serif'], mono: ['"JetBrains Mono"','ui-monospace','monospace'] } } } };
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+<style>
+  [x-cloak]{display:none!important}
+  .num{font-variant-numeric:tabular-nums}
+  .scroll-thin::-webkit-scrollbar{width:6px;height:6px}
+  .scroll-thin::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:3px}
+</style>
+</head>
+<body class="overflow-x-hidden bg-slate-100 text-slate-800 font-sans antialiased" x-data="app()">
+
+<!-- ============================ HEADER ============================ -->
+<header data-component="AppHeader" class="bg-white border-b border-slate-200 sticky top-0 z-30">
+  <div class="max-w-[1500px] mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
+    <div class="flex items-center gap-2 mr-2">
+      <div class="h-8 w-8 rounded-lg bg-indigo-600 text-white grid place-items-center font-bold text-sm">CF</div>
+      <div class="leading-tight">
+        <div class="font-semibold text-slate-900 text-sm">Conciliación Fiscal</div>
+        <div class="text-[11px] text-slate-500">SENIAT · Alcaldía</div>
+      </div>
+    </div>
+
+    <!-- ProfileSwitcher -->
+    <div data-component="ProfileSwitcher" class="flex rounded-lg bg-slate-100 p-1 text-sm">
+      <template x-for="p in profileList" :key="p.id">
+        <button @click="switchProfile(p.id)"
+          :class="profileId===p.id ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600 hover:text-slate-900'"
+          class="px-3 py-1.5 rounded-md font-medium transition">
+          <span x-text="p.short"></span>
+          <span class="hidden md:inline text-xs font-normal text-slate-500" x-text="' · ' + p.type"></span>
+        </button>
+      </template>
+    </div>
+
+    <div class="hidden lg:block text-xs text-slate-500">
+      <span class="font-medium text-slate-700" x-text="profile.legalName"></span>
+      · <span class="font-mono" x-text="profile.rif"></span>
+      · criterio <span x-text="profile.basis"></span>
+    </div>
+
+    <!-- RateBadges -->
+    <div data-component="RateBadges" class="ml-auto flex flex-wrap items-center gap-2 text-xs">
+      <label class="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+        <span class="text-slate-500">BCV</span>
+        <input type="number" step="0.01" x-model.number="params.bcv" class="w-20 num font-semibold text-slate-900 outline-none bg-transparent">
+        <span class="text-slate-500">Bs/USD</span>
+      </label>
+      <label class="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+        <span class="text-slate-500">UT</span>
+        <input type="number" step="0.01" x-model.number="params.ut" class="w-16 num font-semibold text-slate-900 outline-none bg-transparent">
+        <span class="text-slate-500">Bs</span>
+      </label>
+      <span class="rounded-md bg-amber-50 text-amber-800 border border-amber-200 px-2 py-1">valores demo · editables</span>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-[1500px] mx-auto px-4 py-5 space-y-5">
+
+  <!-- Accounts + statement validation -->
+  <section class="flex flex-wrap items-center gap-2">
+    <template x-for="a in profile.accounts" :key="a.id">
+      <span class="inline-flex items-center gap-2 rounded-full bg-white border border-slate-200 px-3 py-1 text-xs">
+        <span :class="bankBadge(a.bank)" class="rounded px-1.5 py-0.5 font-semibold" x-text="bankLabel(a.bank)"></span>
+        <span class="font-mono text-slate-600" x-text="a.mask"></span>
+        <span class="text-slate-400" x-text="a.type"></span>
+      </span>
+    </template>
+    <template x-for="w in profile.statementNotes" :key="w.text">
+      <span :class="w.level==='warn' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'"
+            class="rounded-full border px-3 py-1 text-xs" x-text="w.text"></span>
+    </template>
+  </section>
+
+  <!-- ============================ SPLIT SCREEN ============================ -->
+  <section class="grid lg:grid-cols-2 gap-5">
+
+    <!-- BankPanel -->
+    <div data-component="BankPanel" class="bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 min-w-0">
+      <div class="px-4 pt-4 pb-3 border-b border-slate-100">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="font-semibold text-slate-900">Movimientos bancarios</h2>
+          <div class="flex gap-1 text-xs">
+            <template x-for="f in ['todos','sin_conciliar','sugerido','conciliado']" :key="f">
+              <button @click="txFilter=f" :class="txFilter===f ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
+                class="px-2 py-1 rounded-md capitalize" x-text="f.replace('_',' ')"></button>
+            </template>
+          </div>
+        </div>
+        <p class="text-xs text-slate-500 mt-1">Selecciona movimientos y facturas para conciliar. Los importes con borde punteado ya están aplicados en parte.</p>
+      </div>
+      <div class="overflow-y-auto scroll-thin max-h-[560px] divide-y divide-slate-100">
+        <template x-for="t in filteredTxs" :key="t.id">
+          <div :class="selectedTx.includes(t.id) ? 'bg-indigo-50/70' : 'hover:bg-slate-50'" class="px-4 py-3 flex gap-3">
+            <input type="checkbox" class="mt-1 accent-indigo-600" :value="t.id" x-model="selectedTx" :disabled="txFree(t) <= 0.005">
+            <div class="flex-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span class="num text-slate-500" x-text="fmtDate(t.date)"></span>
+                <span :class="bankBadge(t.bank)" class="rounded px-1.5 py-0.5 font-semibold" x-text="bankLabel(t.bank)"></span>
+                <span class="font-mono text-slate-400" x-text="t.ref"></span>
+                <span :class="statusBadge(txStatus(t))" class="rounded-full px-2 py-0.5 font-medium" x-text="statusLabel(txStatus(t))"></span>
+              </div>
+              <div class="text-sm text-slate-800 mt-1 truncate" :title="t.desc" x-text="t.desc"></div>
+              <div class="flex flex-wrap items-center gap-2 mt-1.5">
+                <select x-model="t.cat" @change="if(t.cat!=='gasto_personal') t.rubro=''" :class="catBadge(t.cat)"
+                  class="text-[11px] font-mono rounded-md border-0 py-0.5 pl-1.5 pr-6 cursor-pointer">
+                  <template x-for="c in categories" :key="c"><option :value="c" x-text="c" :selected="c===t.cat"></option></template>
+                </select>
+                <template x-if="t.cat==='gasto_personal' && profile.type==='PNR'">
+                  <select x-model="t.rubro" class="text-[11px] font-mono rounded-md border border-slate-200 py-0.5 pl-1.5 pr-6">
+                    <option value="">rubro…</option>
+                    <template x-for="r in rubros" :key="r"><option :value="r" x-text="r" :selected="r===t.rubro"></option></template>
+                  </select>
+                </template>
+                <template x-if="suggestion(t) && txStatus(t)==='sugerido'">
+                  <button @click="acceptSuggestion(t)" class="text-[11px] rounded-md bg-violet-50 text-violet-700 border border-violet-200 px-2 py-0.5 hover:bg-violet-100"
+                    x-text="'✓ ' + suggestion(t).label"></button>
+                </template>
+                <template x-if="profile.type==='PNR' && t.debit>0 && txFree(t)>0.005 && !['puente_socio','transferencia_propia','comision_bancaria'].includes(t.cat)">
+                  <button @click="openBridge(t)" class="text-[11px] rounded-md bg-white text-slate-600 border border-slate-200 px-2 py-0.5 hover:border-indigo-300 hover:text-indigo-700">
+                    Pago por cuenta de la PyME…
+                  </button>
+                </template>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <div :class="t.credit>0 ? 'text-emerald-600' : 'text-rose-600'" class="num font-semibold text-sm"
+                   x-text="(t.credit>0?'+':'−') + fmt(t.credit||t.debit)"></div>
+              <template x-if="applied(t) > 0.005 && txFree(t) > 0.005">
+                <div class="num text-[11px] text-slate-500 border border-dashed border-slate-300 rounded px-1 mt-1" x-text="'libre ' + fmt(txFree(t))"></div>
+              </template>
+            </div>
+          </div>
+        </template>
+        <div x-show="filteredTxs.length===0" class="p-8 text-center text-sm text-slate-500">No hay movimientos con este filtro.</div>
+      </div>
+    </div>
+
+    <!-- InvoicePanel -->
+    <div data-component="InvoicePanel" class="bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 min-w-0">
+      <div class="px-4 pt-4 pb-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="font-semibold text-slate-900">Libro de facturas</h2>
+          <p class="text-xs text-slate-500 mt-1">Neto a pagar = Total − Ret. IVA − Ret. ISLR</p>
+        </div>
+        <div class="flex gap-1 text-xs">
+          <template x-for="f in ['todas','venta','compra']" :key="f">
+            <button @click="invFilter=f" :class="invFilter===f ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
+              class="px-2 py-1 rounded-md capitalize" x-text="f"></button>
+          </template>
+        </div>
+      </div>
+      <div class="overflow-y-auto scroll-thin max-h-[560px] divide-y divide-slate-100">
+        <template x-for="f in filteredInvoices" :key="f.id">
+          <div :class="selectedInv.includes(f.id) ? 'bg-indigo-50/70' : 'hover:bg-slate-50'" class="px-4 py-3 flex gap-3">
+            <input type="checkbox" class="mt-1 accent-indigo-600" :value="f.id" x-model="selectedInv" :disabled="pending(f) <= 0.005">
+            <div class="flex-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span class="num text-slate-500" x-text="fmtDate(f.date)"></span>
+                <span :class="f.dir==='venta' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'" class="rounded px-1.5 py-0.5 font-semibold uppercase" x-text="f.dir"></span>
+                <span class="font-mono text-slate-700" x-text="f.num"></span>
+                <span class="font-mono text-slate-400" x-text="'Ctrl ' + f.ctrl"></span>
+                <span :class="statusBadge(invStatus(f))" class="rounded-full px-2 py-0.5 font-medium" x-text="statusLabel(invStatus(f))"></span>
+              </div>
+              <div class="text-sm text-slate-800 mt-1 truncate">
+                <span x-text="f.party"></span> <span class="font-mono text-xs text-slate-400" x-text="f.rif"></span>
+              </div>
+              <div class="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 mt-2 text-[11px]">
+                <div><div class="text-slate-400">Base</div><div class="num text-slate-700" x-text="fmt(f.base)"></div></div>
+                <div><div class="text-slate-400">IVA</div><div class="num text-slate-700" x-text="fmt(f.iva)"></div></div>
+                <div><div class="text-slate-400">Total</div><div class="num text-slate-900 font-medium" x-text="fmt(f.total)"></div></div>
+                <div><div class="text-slate-400" x-text="'Ret IVA ' + (f.ivaRetPct ? f.ivaRetPct+'%' : '')"></div><div class="num text-amber-700" x-text="f.ivaRet ? '−'+fmt(f.ivaRet) : '—'"></div></div>
+                <div><div class="text-slate-400" x-text="'Ret ISLR ' + (f.islrPct ? f.islrPct+'%' : '')"></div><div class="num text-amber-700" x-text="f.islrRet ? '−'+fmt(f.islrRet) : '—'"></div></div>
+                <div><div class="text-slate-400">Neto</div><div class="num text-indigo-700 font-semibold" x-text="fmt(net(f))"></div></div>
+              </div>
+              <div class="flex flex-wrap gap-2 mt-2 text-[11px]">
+                <template x-if="f.activity"><span class="rounded bg-slate-100 text-slate-600 px-1.5 py-0.5 font-mono" x-text="'actividad ' + f.activity"></span></template>
+                <template x-if="f.cls"><span class="rounded bg-slate-100 text-slate-600 px-1.5 py-0.5 font-mono" x-text="f.cls + (f.rubro ? ' · ' + f.rubro : '')"></span></template>
+                <template x-if="pending(f) > 0.005 && pending(f) < net(f) - 0.005">
+                  <span class="rounded bg-amber-50 text-amber-800 px-1.5 py-0.5 num" x-text="'pendiente ' + fmt(pending(f))"></span>
+                </template>
+                <template x-for="m in matchesOf(f)" :key="m.id">
+                  <span class="rounded bg-emerald-50 text-emerald-700 px-1.5 py-0.5 num" x-text="m.label + ' ' + fmt(m.amount)"></span>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </section>
+
+  <!-- MatchBar (N:M) -->
+  <section data-component="MatchBar" x-show="selectedTx.length || selectedInv.length" x-cloak
+    class="sticky bottom-3 z-20 bg-slate-900 text-white rounded-xl shadow-xl px-4 py-3">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+      <div><div class="text-[11px] text-slate-400" x-text="selectedTx.length + ' movimiento(s)'"></div><div class="num font-semibold" x-text="fmt(sel.bank)"></div></div>
+      <div class="text-slate-500">+</div>
+      <div><div class="text-[11px] text-slate-400">Ret. IVA</div><div class="num" x-text="fmt(sel.ivaRet)"></div></div>
+      <div class="text-slate-500">+</div>
+      <div><div class="text-[11px] text-slate-400">Ret. ISLR</div><div class="num" x-text="fmt(sel.islrRet)"></div></div>
+      <div class="text-slate-500">=</div>
+      <div><div class="text-[11px] text-slate-400" x-text="selectedInv.length + ' factura(s) · total pendiente'"></div><div class="num font-semibold" x-text="fmt(sel.target)"></div></div>
+      <div class="flex-1 min-w-[180px]">
+        <div :class="sel.state==='ok' ? 'text-emerald-400' : sel.state==='partial' ? 'text-amber-300' : 'text-rose-300'" class="text-xs" x-text="sel.message"></div>
+      </div>
+      <div class="flex gap-2">
+        <button @click="clearSelection()" class="rounded-lg px-3 py-1.5 text-slate-300 hover:text-white">Limpiar</button>
+        <button @click="reconcile()" :disabled="!['ok','partial'].includes(sel.state)"
+          class="rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:bg-slate-700 disabled:text-slate-400 px-4 py-1.5 font-medium"
+          x-text="sel.state==='partial' ? 'Registrar abono parcial' : 'Conciliar'"></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ CLOSE DASHBOARD ============================ -->
+  <section data-component="CloseDashboard" class="space-y-3">
+    <div class="flex flex-wrap items-end justify-between gap-2">
+      <div>
+        <h2 class="font-semibold text-slate-900">Cierre fiscal</h2>
+        <p class="text-xs text-slate-500">IVA y Alcaldía por mes · ISLR acumulado de todo lo cargado. Se recalcula en vivo al conciliar o reclasificar.</p>
+      </div>
+      <label class="text-xs text-slate-600 flex items-center gap-2">Mes
+        <select x-model="month" class="rounded-md border border-slate-200 bg-white px-2 py-1 text-sm">
+          <option value="2026-08">Agosto 2026</option>
+          <option value="2026-09">Septiembre 2026</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+
+      <!-- IVA -->
+      <div data-component="IvaCard" class="bg-white rounded-xl border border-slate-200 p-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-semibold text-slate-900 text-sm">IVA mensual</h3>
+          <span class="text-[11px] rounded bg-indigo-50 text-indigo-700 px-2 py-0.5">SENIAT · Forma 30</span>
+        </div>
+        <dl class="mt-3 space-y-1.5 text-sm">
+          <div class="flex justify-between"><dt class="text-slate-500">Débito fiscal</dt><dd class="num" x-text="fmt(iva.debito)"></dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Crédito fiscal</dt><dd class="num" x-text="'−' + fmt(iva.credito)"></dd></div>
+          <div class="flex justify-between border-t border-slate-100 pt-1.5"><dt class="text-slate-700">Cuota tributaria</dt><dd class="num font-medium" x-text="fmt(iva.cuota)"></dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Retenciones disponibles</dt><dd class="num" x-text="fmt(iva.retDisp)"></dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Retenciones aplicadas</dt><dd class="num" x-text="'−' + fmt(iva.retAplic)"></dd></div>
+        </dl>
+        <div class="mt-3 rounded-lg p-3" :class="iva.aPagar > 0 ? 'bg-rose-50' : 'bg-emerald-50'">
+          <div class="text-[11px]" :class="iva.aPagar > 0 ? 'text-rose-700' : 'text-emerald-700'" x-text="iva.aPagar > 0 ? 'Saldo a pagar' : 'Sin pago este mes'"></div>
+          <div class="num text-xl font-semibold" :class="iva.aPagar > 0 ? 'text-rose-700' : 'text-emerald-700'" x-text="'Bs ' + fmt(iva.aPagar)"></div>
+          <div class="text-[11px] text-slate-600 mt-1" x-show="iva.excedente > 0 || iva.retSig > 0">
+            <span x-show="iva.excedente > 0" x-text="'Excedente de crédito al mes siguiente: ' + fmt(iva.excedente) + '. '"></span>
+            <span x-show="iva.retSig > 0" x-text="'Retenciones por aplicar: ' + fmt(iva.retSig) + '.'"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Municipal -->
+      <div data-component="MunicipalCard" class="bg-white rounded-xl border border-slate-200 p-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-semibold text-slate-900 text-sm">Alcaldía · Actividades Económicas</h3>
+          <span class="text-[11px] rounded bg-slate-100 text-slate-600 px-2 py-0.5" x-text="profile.municipality"></span>
+        </div>
+        <div class="mt-3 space-y-2">
+          <template x-for="l in muni.lines" :key="l.code">
+            <div class="rounded-lg border border-slate-100 p-2.5 text-xs">
+              <div class="flex justify-between gap-2"><span class="font-mono text-slate-700" x-text="l.code"></span><span class="text-slate-500 truncate" x-text="l.desc"></span></div>
+              <div class="grid grid-cols-3 gap-2 mt-1.5">
+                <div><div class="text-slate-400">Facturado</div><div class="num" :class="l.criterion==='facturado' && 'font-semibold text-slate-900'" x-text="fmt(l.facturado)"></div></div>
+                <div><div class="text-slate-400">Cobrado</div><div class="num" :class="l.criterion==='cobrado' && 'font-semibold text-slate-900'" x-text="fmt(l.cobrado)"></div></div>
+                <div><div class="text-slate-400" x-text="'× ' + (l.aliquot*100).toFixed(2) + '%'"></div><div class="num font-medium text-indigo-700" x-text="fmt(l.impuesto)"></div></div>
+              </div>
+              <div class="text-[10px] text-slate-400 mt-1" x-text="'base según ordenanza: ' + l.criterion"></div>
+            </div>
+          </template>
+        </div>
+        <div class="mt-3 flex justify-between items-end">
+          <div class="text-[11px] text-slate-500 max-w-[60%]" x-text="muni.minApplied ? 'Se aplica el mínimo tributable.' : 'Alícuotas de ejemplo: cargar las de la ordenanza del municipio.'"></div>
+          <div class="text-right"><div class="text-[11px] text-slate-500">Impuesto del mes</div><div class="num text-xl font-semibold text-slate-900" x-text="'Bs ' + fmt(muni.total)"></div></div>
+        </div>
+      </div>
+
+      <!-- ISLR -->
+      <div data-component="IslrCard" class="bg-white rounded-xl border border-slate-200 p-4 md:col-span-2 xl:col-span-1">
+        <div class="flex items-center justify-between">
+          <h3 class="font-semibold text-slate-900 text-sm">ISLR estimado</h3>
+          <span class="text-[11px] rounded bg-indigo-50 text-indigo-700 px-2 py-0.5" x-text="profile.type==='PNR' ? 'Tarifa Nº 1 · DPJ-26' : 'Tarifa Nº 2 · DPJ-99025'"></span>
+        </div>
+        <dl class="mt-3 space-y-1.5 text-sm">
+          <div class="flex justify-between"><dt class="text-slate-500">Ingresos brutos</dt><dd class="num" x-text="fmt(islr.ingresos)"></dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">Costos y gastos deducibles</dt><dd class="num" x-text="'−' + fmt(islr.deducciones)"></dd></div>
+          <div class="flex justify-between border-t border-slate-100 pt-1.5"><dt class="text-slate-700">Enriquecimiento neto</dt><dd class="num font-medium" x-text="fmt(islr.neto)"></dd></div>
+          <div class="flex justify-between"><dt class="text-slate-500">En UT</dt><dd class="num" x-text="fmt(islr.netoUT) + ' UT'"></dd></div>
+        </dl>
+        <div class="mt-3">
+          <div class="flex justify-between text-xs text-slate-500"><span>Margen de ganancia real</span><span class="num font-semibold text-slate-900" x-text="islr.margen.toFixed(2) + '%'"></span></div>
+          <div class="h-2 rounded-full bg-slate-100 mt-1 overflow-hidden"><div class="h-full bg-indigo-500" :style="'width:' + Math.max(0, Math.min(100, islr.margen)) + '%'"></div></div>
+        </div>
+        <template x-if="profile.type==='PNR'">
+          <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
+            <template x-for="o in islr.options" :key="o.name">
+              <div :class="o.chosen ? 'border-indigo-300 bg-indigo-50/60' : 'border-slate-100'" class="rounded-lg border p-2">
+                <div class="font-medium text-slate-700" x-text="o.name"></div>
+                <div class="text-slate-500" x-text="'desgravamen ' + fmt(o.desgUT) + ' UT'"></div>
+                <div class="text-slate-500" x-text="'tramo ' + (o.rate*100).toFixed(0) + '% − ' + o.sus + ' UT'"></div>
+                <div class="num font-semibold text-slate-900" x-text="fmt(o.taxUT) + ' UT'"></div>
+              </div>
+            </template>
+          </div>
+        </template>
+        <div class="mt-3 flex items-center justify-between text-xs" x-show="profile.type==='PNR'">
+          <label class="flex items-center gap-2 text-slate-600">Cargas familiares
+            <input type="number" min="0" x-model.number="profiles.pnr.dependents" class="w-12 rounded border border-slate-200 px-1 py-0.5 num">
+          </label>
+          <span class="text-slate-500" x-text="'rebajas ' + islr.rebajasUT + ' UT'"></span>
+        </div>
+        <div class="mt-3 rounded-lg bg-slate-50 p-3 text-sm space-y-1">
+          <div class="flex justify-between"><span class="text-slate-500">Impuesto</span><span class="num" x-text="'Bs ' + fmt(islr.impuesto)"></span></div>
+          <div class="flex justify-between"><span class="text-slate-500">ISLR retenido por clientes</span><span class="num" x-text="'−' + fmt(islr.retenido)"></span></div>
+          <div class="flex justify-between font-semibold"><span x-text="islr.aPagar >= 0 ? 'Estimado a pagar' : 'Saldo a favor'"></span><span class="num" x-text="'Bs ' + fmt(Math.abs(islr.aPagar))"></span></div>
+        </div>
+        <p class="text-[11px] text-slate-500 mt-2" x-text="islr.note"></p>
+      </div>
+    </div>
+
+    <!-- Partner balance + personal budget -->
+    <div class="grid md:grid-cols-2 gap-4">
+      <div data-component="PartnerBalance" class="bg-white rounded-xl border border-slate-200 p-4">
+        <h3 class="font-semibold text-slate-900 text-sm">Cuenta corriente socio ↔ empresa</h3>
+        <p class="text-xs text-slate-500 mt-0.5">Andrew Andrade ↔ Adantech Solutions, C.A. · positivo = la empresa le debe al socio</p>
+        <div class="num text-2xl font-semibold mt-2" :class="partnerBalance() > 0.005 ? 'text-amber-700' : 'text-slate-900'" x-text="'Bs ' + fmt(partnerBalance())"></div>
+        <div class="mt-2 space-y-1 text-xs">
+          <template x-for="o in ops" :key="o.id">
+            <div class="flex justify-between border-t border-slate-100 pt-1">
+              <span><span class="font-mono" x-text="o.kind"></span> · <span class="text-slate-500" x-text="fmtDate(o.date) + ' · ' + o.note"></span></span>
+              <span class="num" :class="o.kind==='reembolso' ? 'text-rose-600' : 'text-emerald-600'" x-text="(o.kind==='reembolso'?'−':'+') + fmt(o.amount)"></span>
+            </div>
+          </template>
+          <div x-show="ops.length===0" class="text-slate-400">Sin operaciones inter-perfil todavía. Prueba “Pago por cuenta de la PyME…” en un débito personal.</div>
+        </div>
+      </div>
+      <div data-component="PersonalBudget" class="bg-white rounded-xl border border-slate-200 p-4" x-show="profile.type==='PNR'">
+        <h3 class="font-semibold text-slate-900 text-sm">Presupuesto personal y desgravámenes</h3>
+        <p class="text-xs text-slate-500 mt-0.5">Solo las facturas personales pagadas con rubro deducible alimentan los desgravámenes detallados.</p>
+        <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
+          <template x-for="r in budget" :key="r.rubro">
+            <div class="rounded-lg border border-slate-100 p-2 flex justify-between gap-2">
+              <span class="font-mono text-slate-600" x-text="r.rubro"></span>
+              <span class="num" :class="r.deducible ? 'text-indigo-700 font-medium' : 'text-slate-700'" x-text="fmt(r.amount)"></span>
+            </div>
+          </template>
+          <div x-show="budget.length===0" class="text-slate-400 col-span-2">Clasifica débitos como gasto_personal con un rubro.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="text-[11px] text-slate-500 pb-8">
+    Movimientos del perfil Personal: filas reales de los estados de cuenta BDV 0102****0935 (abr–sep 2026) y Mercantil 0105****5314 (jun 2026).
+    Facturas, perfil PyME, tasa BCV, UT y alícuotas municipales: datos de demostración. Prototipo de referencia; los cálculos oficiales viven en core-api.
+  </footer>
+</main>
+
+<!-- ============================ BRIDGE MODAL ============================ -->
+<div data-component="BridgeModal" x-show="bridge.open" x-cloak class="fixed inset-0 z-40 grid place-items-center p-4">
+  <div class="absolute inset-0 bg-slate-900/50" @click="bridge.open=false"></div>
+  <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-lg p-5" @keydown.escape.window="bridge.open=false">
+    <h3 class="font-semibold text-slate-900">Pago por cuenta de la PyME</h3>
+    <p class="text-sm text-slate-500 mt-1">El débito personal se marca como <span class="font-mono text-xs">puente_socio</span>; la factura de compra se concilia en la PyME y la empresa queda debiendo ese monto al socio.</p>
+    <template x-if="bridge.tx">
+      <div class="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
+        <div class="text-xs text-slate-500" x-text="fmtDate(bridge.tx.date) + ' · ' + bankLabel(bridge.tx.bank) + ' · ' + bridge.tx.ref"></div>
+        <div class="flex justify-between mt-1"><span class="truncate" x-text="bridge.tx.desc"></span><span class="num font-semibold text-rose-600" x-text="'−' + fmt(txFree(bridge.tx))"></span></div>
+      </div>
+    </template>
+    <label class="block mt-4 text-sm">
+      <span class="text-slate-600">Empresa</span>
+      <select class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5"><option>Adantech Solutions, C.A. · J-50123456-7 (socio 100%)</option></select>
+    </label>
+    <div class="mt-4 text-sm text-slate-600">Factura de compra de la PyME</div>
+    <div class="mt-1 space-y-2 max-h-56 overflow-y-auto scroll-thin">
+      <template x-for="f in bridgeCandidates" :key="f.id">
+        <label :class="bridge.invoiceId===f.id ? 'border-indigo-400 bg-indigo-50/50' : 'border-slate-200'" class="flex items-center gap-3 rounded-lg border p-2.5 cursor-pointer">
+          <input type="radio" name="bridgeInv" :value="f.id" x-model="bridge.invoiceId" class="accent-indigo-600">
+          <div class="flex-1 min-w-0 text-sm">
+            <div class="truncate"><span class="font-mono text-xs" x-text="f.num"></span> · <span x-text="f.party"></span></div>
+            <div class="text-xs text-slate-500" x-text="fmtDate(f.date) + ' · base ' + fmt(f.base) + ' · IVA ' + fmt(f.iva)"></div>
+          </div>
+          <div class="num text-sm font-medium" :class="Math.abs(pending(f) - (bridge.tx ? txFree(bridge.tx) : 0)) < 0.01 ? 'text-emerald-600' : 'text-slate-700'" x-text="fmt(pending(f))"></div>
+        </label>
+      </template>
+      <div x-show="bridgeCandidates.length===0" class="text-sm text-slate-400">La PyME no tiene facturas de compra pendientes.</div>
+    </div>
+    <div class="mt-3 text-xs" :class="bridgeCheck.ok ? 'text-emerald-700' : 'text-rose-600'" x-text="bridgeCheck.msg"></div>
+    <div class="mt-5 flex justify-end gap-2">
+      <button @click="bridge.open=false" class="rounded-lg px-3 py-1.5 text-slate-600 hover:bg-slate-100">Cancelar</button>
+      <button @click="confirmBridge()" :disabled="!bridgeCheck.ok" class="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-300 text-white px-4 py-1.5 font-medium">Registrar operación</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div x-show="toast" x-cloak x-transition class="fixed top-20 right-4 z-50 bg-slate-900 text-white text-sm rounded-lg px-4 py-2.5 shadow-lg" x-text="toast"></div>
+
+<script>
+/* ============================ DATA ============================ */
+const CATEGORIES = ['ingreso_bruto','cobro_factura','pago_factura','costo_deducible','gasto_deducible','comision_bancaria',
+  'igtf_pagado','igtf_percibido','pago_tributo','transferencia_propia','cambio_divisas','puente_socio','gasto_personal','no_deducible','sin_clasificar'];
+const RUBROS = ['alimentacion','vivienda_alquiler','vivienda_hipoteca','educacion','salud_hcm','salud_medicos','ocio','otros_personales'];
+const DEDUCIBLE_RUBROS = ['educacion','salud_hcm','salud_medicos','vivienda_alquiler','vivienda_hipoteca'];
+const NEEDS_SUPPORT = ['cobro_factura','pago_factura','costo_deducible','gasto_deducible','sin_clasificar'];
+
+// Tarifa Nº 1 (PN) y Nº 2 (PJ) en UT — mismas filas que tax_brackets
+const T1 = [[0,1000,.06,0],[1000,1500,.09,30],[1500,2000,.12,75],[2000,2500,.16,155],[2500,3000,.20,255],[3000,4000,.24,375],[4000,6000,.29,575],[6000,Infinity,.34,875]];
+const T2 = [[0,2000,.15,0],[2000,3000,.22,140],[3000,Infinity,.34,500]];
+
+// tx(id, bank, date, ref, desc, debit, credit, cat, rubro?)
+const tx = (id, bank, date, ref, desc, debit, credit, cat, rubro='') => ({id, bank, date, ref, desc, debit, credit, cat, rubro});
+
+const PROFILES = {
+  pnr: {
+    id:'pnr', short:'Personal', type:'PNR', legalName:'Andrew Andrade', rif:'V-29593219-0', basis:'devengado', dependents:0,
+    municipality:'Independencia (Miranda)',
+    accounts:[{id:'a1',bank:'BDV',mask:'0102****0935',type:'bank_ve · VES'},{id:'a2',bank:'MERC',mask:'0105****5314',type:'bank_ve · VES'}],
+    statementNotes:[
+      {level:'ok', text:'Mercantil jun-26: 12 filas · saldo cuadra (14,84 → 12,46)'},
+      {level:'warn', text:'BDV abr–sep-26: 1.162 filas · ruptura de saldo el 02/06: faltan 2.056,13 Bs en el PDF (estado partial)'}
+    ],
+    activities:[{code:'SERV-INF', desc:'Desarrollo de software y servicios web', aliquot:.015, criterion:'facturado'}],
+    minimoMunicipal:0,
+    txs:[
+      // ----- Filas reales (parser BDV / Mercantil) -----
+      tx('t01','MERC','2026-06-16','33992942','TRANSFERENCIA RECIBIDA DESDE LA CUENTA ***6835 POR BS. 95,687.72 REALIZADA EN MERCANTIL PERSONAS',0,95687.72,'sin_clasificar'),
+      tx('t02','MERC','2026-06-16','37834626','PAGO MOVIL A UN MOVIL VIA APP ENVIADO A Andrew Venezuela, AL 0424-7182016 EN BANCO DE VENEZUELA, REF 084737834626',95000,0,'sin_clasificar'),
+      tx('t03','MERC','2026-06-16','37834626','COMISION PAGO MOVIL INTERBANCARIO',285,0,'comision_bancaria'),
+      tx('t04','MERC','2026-06-16','37836208','PAGO MOVIL A UN MOVIL VIA APP ENVIADO A Andrew Venezuela, AL 0424-7182016 EN BANCO DE VENEZUELA, REF 084737836208',400,0,'sin_clasificar'),
+      tx('t05','MERC','2026-06-16','37836208','COMISION PAGO MOVIL INTERBANCARIO',2,0,'comision_bancaria'),
+      tx('t06','BDV','2026-06-16','0050937834626','OP PAGOMOVILBDV OTROS BAN',0,95000,'sin_clasificar'),
+      tx('t07','BDV','2026-06-16','0050937836208','OP PAGOMOVILBDV OTROS BAN',0,400,'sin_clasificar'),
+      tx('t08','BDV','2026-06-12','0845805988415','COMPRA INTERVENCION DOLAR',61552,0,'cambio_divisas'),
+      tx('t09','BDV','2026-06-12','0845605988415','COM OP INTERV CAMB USD PR',307.76,0,'comision_bancaria'),
+      tx('t10','BDV','2026-04-20','0809205801142','MENUDEO ESPECIALIZADO',0,62558.30,'cambio_divisas'),
+      tx('t11','BDV','2026-08-10','0329221243185','PAGO A PROVEEDORES B D V',0,120499.42,'cobro_factura'),
+      tx('t12','BDV','2026-08-28','0329100002092','PAGO DE NOMINA',0,47152.80,'ingreso_bruto'),
+      tx('t13','BDV','2026-08-28','0429632782169','ABONO RECIBIDO OTR BCOS',0,130000,'cobro_factura'),
+      tx('t14','BDV','2026-08-30','0429633270544','ABONO RECIBIDO OTR BCOS',0,1000,'cobro_factura'),
+      tx('t15','BDV','2026-09-11','0329100002065','PAGO DE NOMINA',0,82774,'ingreso_bruto'),
+      tx('t16','BDV','2026-09-19','0312329202192','MOVISTAR PREPAGO',2000,0,'gasto_personal','otros_personales'),
+      tx('t17','BDV','2026-09-25','0430804097843','OP ENVIADA DEBITO INMEDIA',21313.59,0,'pago_factura'),
+      tx('t18','BDV','2026-09-27','0429639098170','ABONO RECIBIDO OTR BCOS',0,100000,'cobro_factura'),
+      tx('t19','BDV','2026-09-28','0050318054502','OPERACION PAGOMOVILBDV OT',46509.70,0,'sin_clasificar'),
+      tx('t20','BDV','2026-09-30','9570230092026','COMPRA CON TARJETA DE DEB CENTRO DE IMPRE',1800,0,'gasto_personal','otros_personales'),
+      tx('t21','BDV','2026-09-30','9802230092026','COMPRA CON TARJETA DE DEB FARMATODO CA CC',19115.46,0,'gasto_personal','salud_medicos'),
+      tx('t22','BDV','2026-09-30','0027212174607','COMISION PAGOMOVILBDV',14,0,'comision_bancaria'),
+    ],
+    invoices:[
+      {id:'i01',dir:'venta',num:'FAC-0004',ctrl:'00-000104',date:'2026-08-05',party:'Corporación Vértice, C.A. (demo)',rif:'J-50000004-1',base:119306.36,iva:19089.02,total:138395.38,ivaRetPct:75,ivaRet:14316.77,islrPct:3,islrRet:3579.19,activity:'SERV-INF'},
+      {id:'i02',dir:'venta',num:'FAC-0005',ctrl:'00-000105',date:'2026-08-20',party:'Comercial Delta, C.A. (demo)',rif:'J-50000005-2',base:80000,iva:12800,total:92800,ivaRetPct:75,ivaRet:9600,islrPct:3,islrRet:2400,activity:'SERV-INF'},
+      {id:'i03',dir:'venta',num:'FAC-0006',ctrl:'00-000106',date:'2026-08-20',party:'Fundación Aprende (demo)',rif:'J-50000006-3',base:49200,iva:0,total:49200,ivaRetPct:0,ivaRet:0,islrPct:0,islrRet:0,activity:'SERV-INF'},
+      {id:'i04',dir:'venta',num:'FAC-0007',ctrl:'00-000107',date:'2026-08-25',party:'Inversiones Norte 21, C.A. (demo)',rif:'J-50000007-4',base:100000,iva:16000,total:116000,ivaRetPct:75,ivaRet:12000,islrPct:3,islrRet:3000,activity:'SERV-INF'},
+      {id:'i05',dir:'compra',cls:'personal',rubro:'salud_hcm',num:'P-88120',ctrl:'01-088120',date:'2026-09-25',party:'Seguros Horizonte, C.A. (demo) · póliza HCM',rif:'J-50000008-5',base:21313.59,iva:0,total:21313.59,ivaRetPct:0,ivaRet:0,islrPct:0,islrRet:0},
+    ],
+  },
+  pj: {
+    id:'pj', short:'Adantech', type:'PJ', legalName:'Adantech Solutions, C.A. (demo)', rif:'J-50123456-7', basis:'devengado',
+    municipality:'Chacao (Miranda)',
+    accounts:[{id:'b1',bank:'MERC',mask:'0105****8821',type:'bank_ve · VES (demo)'},{id:'b2',bank:'BDV',mask:'0102****4410',type:'bank_ve · VES (demo)'},{id:'b3',bank:'ZELLE',mask:'ops@…',type:'bank_foreign · USD (demo)'}],
+    statementNotes:[{level:'warn', text:'Perfil de demostración: movimientos y facturas ficticios'}],
+    activities:[
+      {code:'SERV-INF', desc:'Servicios de informática', aliquot:.015, criterion:'facturado'},
+      {code:'CAPAC', desc:'Formación y capacitación', aliquot:.01, criterion:'cobrado'},
+    ],
+    minimoMunicipal:0,
+    txs:[
+      tx('p01','MERC','2026-09-05','40011201','TRANSFERENCIA RECIBIDA DISTRIBUIDORA ANDINA C.A.',0,204000,'cobro_factura'),
+      tx('p02','MERC','2026-09-08','40011377','PAGO A PROVEEDOR INMOBILIARIA CENTRO',34800,0,'pago_factura'),
+      tx('p03','MERC','2026-09-08','40011377','COMISION TRANSFERENCIA OTROS BANCOS',18,0,'comision_bancaria'),
+      tx('p04','BDV','2026-09-15','0429630112233','ABONO RECIBIDO OTR BCOS',0,58000,'cobro_factura'),
+      tx('p05','ZELLE','2026-09-22','ZL-7781','PAGO PROVEEDOR EXTERIOR (USD 300,00)',300*385,0,'gasto_deducible'),
+      tx('p06','ZELLE','2026-09-22','ZL-7781','IGTF 3% PERCIBIDO POR PROVEEDOR (USD 9,00)',9*385,0,'igtf_pagado'),
+      tx('p07','MERC','2026-09-29','40011950','TRANSFERENCIA A ANDRADE LEAL ANDREW',46509.70,0,'sin_clasificar'),
+      tx('p08','MERC','2026-09-30','77700000','TARIFA MANTENIMIENTO DE CUENTA',0.10,0,'comision_bancaria'),
+    ],
+    invoices:[
+      {id:'j01',dir:'venta',num:'A-0101',ctrl:'00-001101',date:'2026-09-02',party:'Distribuidora Andina, C.A. (demo)',rif:'J-50000101-0',base:200000,iva:32000,total:232000,ivaRetPct:75,ivaRet:24000,islrPct:2,islrRet:4000,activity:'SERV-INF'},
+      {id:'j02',dir:'venta',num:'A-0102',ctrl:'00-001102',date:'2026-09-10',party:'Clínica Los Robles, C.A. (demo)',rif:'J-50000102-1',base:50000,iva:8000,total:58000,ivaRetPct:0,ivaRet:0,islrPct:0,islrRet:0,activity:'CAPAC'},
+      {id:'j03',dir:'venta',num:'A-0103',ctrl:'00-001103',date:'2026-09-20',party:'Banco Ficticio, C.A. (demo)',rif:'J-50000103-2',base:30000,iva:4800,total:34800,ivaRetPct:100,ivaRet:4800,islrPct:2,islrRet:600,activity:'SERV-INF'},
+      {id:'j04',dir:'compra',cls:'gasto',num:'C-889',ctrl:'02-000889',date:'2026-09-01',party:'Inmobiliaria Centro, C.A. (demo) · alquiler',rif:'J-50000201-3',base:30000,iva:4800,total:34800,ivaRetPct:0,ivaRet:0,islrPct:0,islrRet:0},
+      {id:'j05',dir:'compra',cls:'gasto',num:'C-1201',ctrl:'02-001201',date:'2026-09-27',party:'Hosting Nube Andina, C.A. (demo) · servidores',rif:'J-50000202-4',base:40094.57,iva:6415.13,total:46509.70,ivaRetPct:0,ivaRet:0,islrPct:0,islrRet:0},
+    ],
+  },
+};
+
+const r2 = x => Math.round((x + Number.EPSILON) * 100) / 100;
+const last7 = s => (s || '').replace(/\D/g,'').slice(-7);
+
+/* ============================ APP ============================ */
+function app() {
+  return {
+    profiles: PROFILES,
+    profileId: 'pnr',
+    params: { bcv: 385.00, ut: 43.00 },
+    categories: CATEGORIES, rubros: RUBROS,
+    matches: [],      // {id, profileId, invoiceId, txId|null, opId|null, amount, date}
+    ops: [],          // {id, kind, date, amount, personTxId, companyTxId, invoiceId, note}
+    selectedTx: [], selectedInv: [],
+    txFilter: 'todos', invFilter: 'todas', month: '2026-09',
+    bridge: { open:false, tx:null, invoiceId:null },
+    toast: '', seq: 1,
+
+    init() {
+      // Estado inicial: FAC-0007 con un primer abono (30/08) para mostrar una factura parcial.
+      this.matches.push({ id:'m0', profileId:'pnr', invoiceId:'i04', txId:'t14', opId:null, amount:1000, date:'2026-08-30' });
+      this.month = '2026-08';
+    },
+
+    get profileList() { return Object.values(this.profiles); },
+    get profile() { return this.profiles[this.profileId]; },
+    switchProfile(id) { this.profileId = id; this.clearSelection(); this.month = id === 'pj' ? '2026-09' : '2026-08'; },
+
+    /* ---------- formatting ---------- */
+    fmt(n) { return (n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
+    fmtDate(d) { const [y,m,dd] = d.split('-'); return `${dd}/${m}/${y.slice(2)}`; },
+    bankLabel(b) { return { BDV:'BDV 0102', MERC:'Mercantil 0105', ZELLE:'Zelle' }[b] || b; },
+    bankBadge(b) { return { BDV:'bg-red-50 text-red-700', MERC:'bg-blue-50 text-blue-700', ZELLE:'bg-violet-50 text-violet-700' }[b] || 'bg-slate-100'; },
+    catBadge(c) {
+      if (['ingreso_bruto','cobro_factura'].includes(c)) return 'bg-emerald-50 text-emerald-700';
+      if (['costo_deducible','gasto_deducible','pago_factura'].includes(c)) return 'bg-sky-50 text-sky-700';
+      if (['igtf_pagado','igtf_percibido','pago_tributo','no_deducible'].includes(c)) return 'bg-rose-50 text-rose-700';
+      if (c === 'comision_bancaria') return 'bg-orange-50 text-orange-700';
+      if (['transferencia_propia','cambio_divisas','puente_socio'].includes(c)) return 'bg-indigo-50 text-indigo-700';
+      if (c === 'gasto_personal') return 'bg-teal-50 text-teal-700';
+      return 'bg-amber-100 text-amber-800';
+    },
+    statusLabel(s) { return { sin_conciliar:'Sin conciliar', sugerido:'Sugerido', conciliado:'Conciliado', clasificado:'Clasificado', pendiente:'Pendiente', parcial:'Parcial', conciliada:'Conciliada', excedida:'Excedida' }[s]; },
+    statusBadge(s) {
+      return { sin_conciliar:'bg-amber-50 text-amber-800', sugerido:'bg-violet-50 text-violet-700', conciliado:'bg-emerald-50 text-emerald-700',
+               clasificado:'bg-slate-100 text-slate-600', pendiente:'bg-amber-50 text-amber-800', parcial:'bg-orange-50 text-orange-700',
+               conciliada:'bg-emerald-50 text-emerald-700', excedida:'bg-rose-50 text-rose-700' }[s];
+    },
+    say(msg) { this.toast = msg; clearTimeout(this._t); this._t = setTimeout(() => this.toast = '', 3200); },
+
+    /* ---------- ledger primitives (≙ internal/ledger) ---------- */
+    allTxs() { return Object.values(this.profiles).flatMap(p => p.txs.map(t => ({ ...t, profileId: p.id }))); },
+    findTx(id) { for (const p of Object.values(this.profiles)) { const t = p.txs.find(x => x.id === id); if (t) return t; } },
+    findInv(id) { for (const p of Object.values(this.profiles)) { const f = p.invoices.find(x => x.id === id); if (f) return f; } },
+    net(f) { return r2(f.total - f.ivaRet - f.islrRet); },
+    applied(t) { return r2(this.matches.filter(m => m.txId === t.id).reduce((s, m) => s + m.amount, 0)); },
+    txFree(t) { return r2((t.credit || t.debit) - this.applied(t)); },
+    paid(f) { return r2(this.matches.filter(m => m.invoiceId === f.id).reduce((s, m) => s + m.amount, 0)); },
+    pending(f) { return r2(this.net(f) - this.paid(f)); },
+    invStatus(f) {   // ≙ ledger.Settle / vista invoice_settlement
+      const p = this.pending(f);
+      if (Math.abs(p) <= 0.01) return 'conciliada';
+      if (p < 0) return 'excedida';
+      return this.paid(f) > 0 ? 'parcial' : 'pendiente';
+    },
+    matchesOf(f) {
+      return this.matches.filter(m => m.invoiceId === f.id).map(m => {
+        if (m.opId) return { id: m.id, amount: m.amount, label: 'socio ' + this.fmtDate(m.date) };
+        const t = this.findTx(m.txId); return { id: m.id, amount: m.amount, label: (t ? this.bankLabel(t.bank).split(' ')[0] : '') + ' ' + this.fmtDate(m.date) };
+      });
+    },
+    linked(t) { return this.ops.some(o => o.personTxId === t.id || o.companyTxId === t.id) || !!t.pairId; },
+    txStatus(t) {
+      if (this.txFree(t) <= 0.005) return 'conciliado';
+      if (['transferencia_propia','puente_socio'].includes(t.cat) && this.linked(t)) return 'conciliado';
+      if (this.suggestion(t)) return 'sugerido';
+      if (NEEDS_SUPPORT.includes(t.cat)) return 'sin_conciliar';
+      return 'clasificado';
+    },
+
+    /* ---------- suggestion engine ---------- */
+    suggestion(t) {
+      if (this.txFree(t) <= 0.005 || this.linked(t)) return null;
+      const amt = this.txFree(t), p = this.profiles[this.profileOf(t)];
+      // 1) transferencia propia entre bancos: misma fecha, mismo monto, signo opuesto, últimos 7 dígitos de referencia
+      if (['sin_clasificar','transferencia_propia'].includes(t.cat)) {
+        const twin = p.txs.find(o => o.id !== t.id && o.bank !== t.bank && o.date === t.date && !o.pairId &&
+          Math.abs((o.credit || o.debit) - amt) < 0.005 && (o.credit > 0) !== (t.credit > 0) &&
+          (last7(o.ref) === last7(t.ref) || o.desc.includes(last7(t.ref)) || t.desc.includes(last7(o.ref))));
+        if (twin) return { kind: 'pair', twinId: twin.id, label: 'Transferencia propia ↔ ' + this.bankLabel(twin.bank).split(' ')[0] };
+      }
+      const dir = t.credit > 0 ? 'venta' : 'compra';
+      const open = p.invoices.filter(f => f.dir === dir && this.pending(f) > 0.005);
+      // 2) una factura cuyo neto pendiente coincide
+      const one = open.find(f => Math.abs(this.pending(f) - amt) <= 0.01);
+      if (one && t.cat !== 'gasto_personal') return { kind: 'match', invIds: [one.id], label: 'Conciliar con ' + one.num };
+      // 3) dos facturas que suman el movimiento
+      for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++)
+        if (Math.abs(this.pending(open[i]) + this.pending(open[j]) - amt) <= 0.01)
+          return { kind: 'match', invIds: [open[i].id, open[j].id], label: `Conciliar con ${open[i].num} + ${open[j].num}` };
+      // 4) PNR: débito que coincide con una compra pendiente de la PyME → puente socio
+      if (p.type === 'PNR' && t.debit > 0) {
+        const pjInv = this.profiles.pj.invoices.find(f => f.dir === 'compra' && Math.abs(this.pending(f) - amt) <= 0.01);
+        if (pjInv) return { kind: 'bridge', invId: pjInv.id, label: 'Pagó ' + pjInv.num + ' de Adantech' };
+      }
+      // 5) PJ: débito al socio con saldo a su favor → reembolso
+      if (p.type === 'PJ' && t.debit > 0 && /ANDRADE/.test(t.desc) && this.partnerBalance() >= amt - 0.01)
+        return { kind: 'reembolso', label: 'Reembolso al socio' };
+      return null;
+    },
+    profileOf(t) { return Object.values(this.profiles).find(p => p.txs.includes(t))?.id || this.profileId; },
+    acceptSuggestion(t) {
+      const s = this.suggestion(t); if (!s) return;
+      if (s.kind === 'pair') {
+        const o = this.findTx(s.twinId);
+        t.cat = o.cat = 'transferencia_propia'; t.pairId = o.id; o.pairId = t.id;
+        this.say('Transferencia propia emparejada: no afecta ingresos ni gastos.');
+      } else if (s.kind === 'match') {
+        this.selectedTx = [t.id]; this.selectedInv = [...s.invIds]; this.reconcile();
+      } else if (s.kind === 'bridge') {
+        this.openBridge(t); this.bridge.invoiceId = s.invId;
+      } else if (s.kind === 'reembolso') {
+        this.ops.push({ id: 'o' + this.seq++, kind: 'reembolso', date: t.date, amount: this.txFree(t), personTxId: null, companyTxId: t.id, note: 'Adantech → socio' });
+        t.cat = 'puente_socio';
+        this.say('Reembolso registrado: no es gasto de la PyME ni ingreso del socio.');
+      }
+    },
+
+    /* ---------- N:M selection & allocation ---------- */
+    get sel() {
+      const p = this.profile;
+      const txs = this.selectedTx.map(id => p.txs.find(t => t.id === id)).filter(Boolean);
+      const invs = this.selectedInv.map(id => p.invoices.find(f => f.id === id)).filter(Boolean);
+      const bank = r2(txs.reduce((s, t) => s + this.txFree(t), 0));
+      const ivaRet = r2(invs.reduce((s, f) => s + (this.paid(f) ? 0 : f.ivaRet), 0));
+      const islrRet = r2(invs.reduce((s, f) => s + (this.paid(f) ? 0 : f.islrRet), 0));
+      const pend = r2(invs.reduce((s, f) => s + this.pending(f), 0));
+      const target = r2(pend + ivaRet + islrRet);
+      const out = { bank, ivaRet, islrRet, target, pend, state: 'idle', message: '' };
+      if (!txs.length || !invs.length) { out.message = 'Selecciona al menos un movimiento y una factura.'; return out; }
+      const dirs = new Set(invs.map(f => f.dir)), credit = txs.every(t => t.credit > 0), debit = txs.every(t => t.debit > 0);
+      if (dirs.size > 1 || !(credit || debit) || (credit && !dirs.has('venta')) || (debit && !dirs.has('compra'))) {
+        out.state = 'error'; out.message = 'Cobros con ventas y pagos con compras: no mezcles direcciones.'; return out;
+      }
+      const diff = r2(bank - pend);
+      if (Math.abs(diff) <= 0.01) { out.state = 'ok'; out.message = 'Cuadra: banco + retenciones = total de las facturas.'; }
+      else if (diff < 0) { out.state = 'partial'; out.message = `Faltan ${this.fmt(-diff)} Bs: quedará como abono parcial.`; }
+      else { out.state = 'error'; out.message = `El banco excede el neto pendiente en ${this.fmt(diff)} Bs.`; }
+      return out;
+    },
+    reconcile() {
+      const st = this.sel.state; if (!['ok','partial'].includes(st)) return;
+      const p = this.profile;
+      const txs = this.selectedTx.map(id => p.txs.find(t => t.id === id)).sort((a, b) => a.date.localeCompare(b.date));
+      const invs = this.selectedInv.map(id => p.invoices.find(f => f.id === id)).sort((a, b) => a.date.localeCompare(b.date));
+      // asignación greedy por fecha (≙ allocate en core-api)
+      for (const t of txs) {
+        let free = this.txFree(t);
+        for (const f of invs) {
+          if (free <= 0.005) break;
+          const amt = r2(Math.min(free, this.pending(f)));
+          if (amt <= 0.005) continue;
+          this.matches.push({ id: 'm' + this.seq++, profileId: p.id, invoiceId: f.id, txId: t.id, opId: null, amount: amt, date: t.date });
+          free = r2(free - amt);
+        }
+        if (t.cat === 'sin_clasificar') t.cat = t.credit > 0 ? 'cobro_factura' : 'pago_factura';
+      }
+      this.say(st === 'ok' ? `Conciliado: ${txs.length} movimiento(s) ↔ ${invs.length} factura(s).` : 'Abono parcial registrado.');
+      this.clearSelection();
+    },
+    clearSelection() { this.selectedTx = []; this.selectedInv = []; },
+
+    get filteredTxs() {
+      return [...this.profile.txs].sort((a, b) => b.date.localeCompare(a.date))
+        .filter(t => this.txFilter === 'todos' || this.txStatus(t) === this.txFilter);
+    },
+    get filteredInvoices() {
+      return [...this.profile.invoices].sort((a, b) => b.date.localeCompare(a.date))
+        .filter(f => this.invFilter === 'todas' || f.dir === this.invFilter);
+    },
+
+    /* ---------- bridge (≙ ledger.PayOnBehalf) ---------- */
+    openBridge(t) { this.bridge = { open: true, tx: t, invoiceId: null }; },
+    get bridgeCandidates() { return this.profiles.pj.invoices.filter(f => f.dir === 'compra' && this.pending(f) > 0.005); },
+    get bridgeCheck() {
+      const t = this.bridge.tx, f = this.bridge.invoiceId && this.findInv(this.bridge.invoiceId);
+      if (!t || !f) return { ok: false, msg: 'Elige la factura que pagaste por la empresa.' };
+      const amt = this.txFree(t), pend = this.pending(f);
+      if (amt > pend + 0.01) return { ok: false, msg: `El débito (${this.fmt(amt)}) supera el neto pendiente de la factura (${this.fmt(pend)}).` };
+      return { ok: true, msg: Math.abs(amt - pend) <= 0.01 ? 'Cuadra con el neto de la factura.' : `Abono parcial: quedan ${this.fmt(pend - amt)} Bs pendientes en la PyME.` };
+    },
+    confirmBridge() {
+      if (!this.bridgeCheck.ok) return;
+      const t = this.bridge.tx, f = this.findInv(this.bridge.invoiceId), amt = this.txFree(t);
+      const op = { id: 'o' + this.seq++, kind: 'pago_por_cuenta', date: t.date, amount: amt, personTxId: t.id, companyTxId: null, invoiceId: f.id, note: 'socio pagó ' + f.num };
+      this.ops.push(op);
+      this.matches.push({ id: 'm' + this.seq++, profileId: 'pj', invoiceId: f.id, txId: null, opId: op.id, amount: amt, date: t.date });
+      t.cat = 'puente_socio';
+      this.bridge.open = false;
+      this.say(`Adantech conserva el gasto y el crédito fiscal de ${f.num}; ahora le debe ${this.fmt(amt)} Bs al socio.`);
+    },
+    partnerBalance() {   // ≙ vista partner_balances
+      return r2(this.ops.reduce((s, o) => s + (['pago_por_cuenta','prestamo_socio'].includes(o.kind) ? o.amount : -o.amount), 0));
+    },
+
+    /* ---------- monthly close (≙ tax.SummarizeIVA, ledger.BuildMunicipal) ---------- */
+    inMonth(d) { return d.startsWith(this.month); },
+    get iva() {
+      const p = this.profile, ventas = p.invoices.filter(f => f.dir === 'venta' && this.inMonth(f.date));
+      const compras = p.invoices.filter(f => f.dir === 'compra' && f.cls !== 'personal' && this.inMonth(f.date));
+      const debito = r2(ventas.reduce((s, f) => s + f.iva, 0)), credito = r2(compras.reduce((s, f) => s + f.iva, 0));
+      let cuota = r2(debito - credito), excedente = 0;
+      if (cuota < 0) { excedente = -cuota; cuota = 0; }
+      const retDisp = r2(ventas.reduce((s, f) => s + f.ivaRet, 0)), retAplic = Math.min(retDisp, cuota);
+      return { debito, credito, cuota, excedente, retDisp, retAplic, retSig: r2(retDisp - retAplic), aPagar: r2(cuota - retAplic) };
+    },
+    get muni() {
+      const p = this.profile;
+      const lines = p.activities.map(a => {
+        const facturado = r2(p.invoices.filter(f => f.dir === 'venta' && f.activity === a.code && this.inMonth(f.date)).reduce((s, f) => s + f.base, 0));
+        const cobrado = r2(this.matches.filter(m => m.profileId === p.id && this.inMonth(m.date)).reduce((s, m) => {
+          const f = this.findInv(m.invoiceId);
+          return f.dir === 'venta' && f.activity === a.code ? s + f.base * (m.amount / this.net(f)) : s;
+        }, 0));
+        const base = a.criterion === 'cobrado' ? cobrado : facturado;
+        return { ...a, facturado, cobrado, impuesto: r2(base * a.aliquot) };
+      });
+      const sum = r2(lines.reduce((s, l) => s + l.impuesto, 0));
+      return { lines, total: Math.max(sum, p.minimoMunicipal), minApplied: p.minimoMunicipal > sum };
+    },
+
+    /* ---------- ISLR (≙ ledger.Build + tax.CalculatePNR / CalculatePJ) ---------- */
+    tariff(table, baseUT) {
+      const row = table.find(([lo, hi]) => baseUT <= hi) || table[table.length - 1];
+      return { tax: Math.max(0, baseUT * row[2] - row[3]), rate: row[2], sus: row[3] };
+    },
+    get islr() {
+      const p = this.profile, ut = this.params.ut || 1;
+      // devengado: ingresos y gastos nacen de las facturas; el banco conciliado solo liquida
+      const ventas = p.invoices.filter(f => f.dir === 'venta');
+      const gastosFact = p.invoices.filter(f => f.dir === 'compra' && ['costo','gasto'].includes(f.cls));
+      const libres = p.txs.map(t => ({ t, free: this.txFree(t) }));
+      const ingresosSinFactura = libres.filter(x => x.t.cat === 'ingreso_bruto').reduce((s, x) => s + x.free, 0);
+      const comisiones = libres.filter(x => x.t.cat === 'comision_bancaria').reduce((s, x) => s + x.free, 0);
+      const gastosSinSoporte = libres.filter(x => ['gasto_deducible','costo_deducible'].includes(x.t.cat)).reduce((s, x) => s + x.free, 0);
+      const ingresos = r2(ventas.reduce((s, f) => s + f.base, 0) + ingresosSinFactura);
+      const deducciones = r2(gastosFact.reduce((s, f) => s + f.base, 0) + comisiones);
+      const neto = r2(ingresos - deducciones), netoUT = r2(neto / ut);
+      const margen = ingresos > 0 ? neto / ingresos * 100 : 0;
+      const retenido = r2(ventas.reduce((s, f) => s + f.islrRet, 0));
+      let impuesto, options = [], rebajasUT = 0, note;
+      if (p.type === 'PNR') {
+        rebajasUT = 10 + 10 * (p.dependents || 0);
+        const detallados = r2(p.invoices.filter(f => f.cls === 'personal' && DEDUCIBLE_RUBROS.includes(f.rubro)).reduce((s, f) => s + this.paid(f), 0) / ut);
+        options = [['Desgravamen único', 774], ['Detallados', detallados]].map(([name, desgUT]) => {
+          const base = Math.max(0, netoUT - desgUT), tr = this.tariff(T1, base);
+          return { name, desgUT, rate: tr.rate, sus: tr.sus, taxUT: r2(Math.max(0, tr.tax - rebajasUT)) };
+        });
+        const best = options[0].taxUT <= options[1].taxUT ? 0 : 1; options[best].chosen = true;
+        impuesto = r2(options[best].taxUT * ut);
+        note = `Incluye ${this.fmt(ingresosSinFactura)} Bs de nómina (disponibilidad). Gastos personales y transferencias propias no deducen.`;
+      } else {
+        impuesto = r2(this.tariff(T2, Math.max(0, netoUT)).tax * ut);
+        const igtf = libres.filter(x => x.t.cat === 'igtf_pagado').reduce((s, x) => s + x.free, 0);
+        note = `IGTF pagado (${this.fmt(igtf)} Bs) excluido: no deducible.` + (gastosSinSoporte > 0 ? ` ${this.fmt(gastosSinSoporte)} Bs de gastos sin factura no se deducen hasta asociar soporte.` : '');
+      }
+      return { ingresos, deducciones, neto, netoUT, margen, retenido, impuesto, aPagar: r2(impuesto - retenido), options, rebajasUT, note };
+    },
+
+    /* ---------- personal budget (≙ ledger.PersonalBudget) ---------- */
+    get budget() {
+      if (this.profile.type !== 'PNR') return [];
+      const acc = {};
+      for (const t of this.profile.txs) if (t.cat === 'gasto_personal' && t.rubro) acc[t.rubro] = (acc[t.rubro] || 0) + t.debit;
+      for (const f of this.profile.invoices) if (f.cls === 'personal' && this.paid(f) > 0) acc[f.rubro] = (acc[f.rubro] || 0) + this.paid(f);
+      return Object.entries(acc).map(([rubro, amount]) => ({ rubro, amount, deducible: DEDUCIBLE_RUBROS.includes(rubro) && this.profile.invoices.some(f => f.rubro === rubro && this.paid(f) > 0) }));
+    },
+  };
+}
+</script>
+</body>
+</html>

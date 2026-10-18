@@ -1,0 +1,167 @@
+services:
+  # ============================================================================
+  # 1. REDIS: Broker de colas asíncronas para hibiken/asynq
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: fiscal_saas_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ============================================================================
+  # 2. PDF WORKER: Microservicio extractor FastAPI (Python 3.12)
+  # Aislado en backend-internal (sin internet), read_only con tmpfs
+  # ============================================================================
+  pdf-worker:
+    build:
+      context: ./services/pdf-worker
+      dockerfile: Dockerfile
+    image: fiscal-saas-pdf-worker:latest
+    container_name: fiscal_saas_pdf_worker
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-fiscal-saas-internal-secret}
+      PYTHONUNBUFFERED: "1"
+    expose:
+      - "8001"
+    networks:
+      - backend-internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  # ============================================================================
+  # 3. CORE API: API REST en Go 1.25 (Gin + pgx/v5)
+  # Conectado a PostgreSQL externo (programdorandrew) y servicios internos
+  # ============================================================================
+  core-api:
+    build:
+      context: ./services/core-api
+      dockerfile: Dockerfile
+    image: fiscal-saas-core-api:latest
+    container_name: fiscal_saas_core_api
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      DATABASE_URL: ${DATABASE_URL:-postgres://aandra05:oz9yP%21%3BIQ6%3A7%5E%23V%23Qi%3Fb9Q72b%3A%2A%27%29.4@host.docker.internal:5432/seniat_banco?sslmode=disable&search_path=bancaria,public}
+      REDIS_ADDR: redis:6379
+      PDF_WORKER_URL: http://pdf-worker:8001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-fiscal-saas-internal-secret}
+      JWT_SECRET: ${JWT_SECRET:-super-secret-jwt-key-minimum-32-chars-long}
+      STORAGE_DIR: /data/storage
+      TMP_DIR: /data/tmp
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-soporte@calculadordeimpuestosseniat.com}
+    volumes:
+      - statement_storage:/data/storage
+    expose:
+      - "8080"
+    networks:
+      - backend-internal
+      - programdorandrew
+    extra_hosts:
+      - "host.docker.internal:172.25.48.1"
+    depends_on:
+      redis:
+        condition: service_healthy
+      pdf-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  # ============================================================================
+  # 4. CORE WORKER: Consumidor Asynq en segundo plano para ingestión de PDFs
+  # ============================================================================
+  core-worker:
+    build:
+      context: ./services/core-api
+      dockerfile: Dockerfile
+    image: fiscal-saas-core-api:latest
+    container_name: fiscal_saas_core_worker
+    restart: unless-stopped
+    command: ["/usr/local/bin/core-worker"]
+    healthcheck:
+      disable: true
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://aandra05:oz9yP%21%3BIQ6%3A7%5E%23V%23Qi%3Fb9Q72b%3A%2A%27%29.4@host.docker.internal:5432/seniat_banco?sslmode=disable&search_path=bancaria,public}
+      REDIS_ADDR: redis:6379
+      PDF_WORKER_URL: http://pdf-worker:8001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-fiscal-saas-internal-secret}
+      STORAGE_DIR: /data/storage
+      TMP_DIR: /data/tmp
+    volumes:
+      - statement_storage:/data/storage
+    networks:
+      - backend-internal
+      - programdorandrew
+    extra_hosts:
+      - "host.docker.internal:172.25.48.1"
+    depends_on:
+      redis:
+        condition: service_healthy
+      pdf-worker:
+        condition: service_healthy
+      core-api:
+        condition: service_started
+
+  # ============================================================================
+  # 5. WEB: Frontend Next.js 14 App Router + Tailwind CSS
+  # ============================================================================
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
+    image: fiscal-saas-web:latest
+    container_name: fiscal_saas_web
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      API_INTERNAL_URL: http://core-api:8080
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
+    expose:
+      - "3000"
+    ports:
+      - "3000:3000"
+    networks:
+      - programdorandrew
+      - backend-internal
+    depends_on:
+      - core-api
+
+volumes:
+  statement_storage:
+    name: fiscal_saas_statements
+  redis_data:
+    name: fiscal_saas_redis_data
+
+networks:
+  programdorandrew:
+    name: programdorandrew
+    external: true
+  backend-internal:
+    internal: true
+
