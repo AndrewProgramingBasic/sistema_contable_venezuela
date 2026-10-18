@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"fiscal-saas/services/core-api/internal/auth"
 	"fiscal-saas/services/core-api/internal/store"
 
 	"github.com/gin-gonic/gin"
@@ -28,8 +31,24 @@ type LocalStorage struct {
 	BaseDir string
 }
 
+// resolve maps a storage key to a path inside BaseDir, rejecting traversal.
+func (l *LocalStorage) resolve(key string) (string, error) {
+	base, err := filepath.Abs(l.BaseDir)
+	if err != nil {
+		return "", err
+	}
+	dest := filepath.Join(base, filepath.Clean("/"+key))
+	if dest != base && !strings.HasPrefix(dest, base+string(filepath.Separator)) {
+		return "", errors.New("storage key escapes base directory")
+	}
+	return dest, nil
+}
+
 func (l *LocalStorage) PutFile(ctx *gin.Context, key string, srcPath string) error {
-	destPath := filepath.Join(l.BaseDir, key)
+	destPath, err := l.resolve(key)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 		return err
 	}
@@ -39,7 +58,7 @@ func (l *LocalStorage) PutFile(ctx *gin.Context, key string, srcPath string) err
 	}
 	defer src.Close()
 
-	dst, err := os.Create(destPath)
+	dst, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
 		return err
 	}
@@ -50,7 +69,11 @@ func (l *LocalStorage) PutFile(ctx *gin.Context, key string, srcPath string) err
 }
 
 func (l *LocalStorage) GetFilePath(key string) string {
-	return filepath.Join(l.BaseDir, key)
+	p, err := l.resolve(key)
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 type IngestConfig struct {
@@ -98,7 +121,9 @@ func (h *Handler) UploadStatement(c *gin.Context) {
 			return
 		}
 	} else if h.store != nil && h.store.Pool != nil {
-		err = h.store.Pool.QueryRow(c, `SELECT id FROM tax_profiles ORDER BY created_at LIMIT 1`).Scan(&profileID)
+		// Default to the caller's own first profile (never another tenant's).
+		err = h.store.Pool.QueryRow(c, `SELECT id FROM tax_profiles WHERE user_id = $1 ORDER BY created_at LIMIT 1`,
+			auth.UserID(c)).Scan(&profileID)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "tax_profile_id is required"))
 			return
@@ -108,14 +133,11 @@ func (h *Handler) UploadStatement(c *gin.Context) {
 		return
 	}
 
-	// In a real environment, user comes from JWT auth. For now, fetch profile's owner or use mock user
-	var userID uuid.UUID
-	if h.store != nil && h.store.Pool != nil {
-		err = h.store.Pool.QueryRow(c, `SELECT user_id FROM tax_profiles WHERE id = $1`, profileID).Scan(&userID)
-		if err != nil {
-			c.JSON(http.StatusNotFound, apiErr("PROFILE_NOT_FOUND", "Profile does not exist"))
-			return
-		}
+	// The uploader is the authenticated caller, who must own the profile.
+	userID := auth.UserID(c)
+	if h.store != nil && h.store.Pool != nil && !auth.IsAdmin(c) && !h.store.UserOwnsProfile(c, userID, profileID) {
+		c.JSON(http.StatusNotFound, apiErr("PROFILE_NOT_FOUND", "Profile does not exist"))
+		return
 	}
 
 	fh, err := c.FormFile("file")
@@ -165,11 +187,12 @@ func (h *Handler) UploadStatement(c *gin.Context) {
 	st, created, err := h.store.InsertStatementIfAbsent(c, store.NewStatement{
 		TaxProfileID:     profileID,
 		FileSHA256:       sum,
-		OriginalFilename: fh.Filename,
+		OriginalFilename: sanitizeFilename(fh.Filename),
 		UploadedBy:       userID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("INTERNAL_ERROR", err.Error()))
+		log.Printf("[UploadStatement] insert: %v", err)
+		c.JSON(http.StatusInternalServerError, apiErr("INTERNAL_ERROR", "No se pudo registrar el extracto"))
 		return
 	}
 	if !created {
@@ -202,3 +225,25 @@ func (h *Handler) UploadStatement(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"statement_id": st.ID, "status": "queued"})
 }
 
+// sanitizeFilename keeps only a display-safe base name for the original
+// upload (stored for reference; never used to build filesystem paths).
+func sanitizeFilename(name string) string {
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f, strings.ContainsRune(`<>:"/\\|?*`, r):
+			b.WriteRune('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if r := []rune(out); len(r) > 120 {
+		out = string(r[:120])
+	}
+	if out == "" || out == "." || out == ".." {
+		out = "extracto.pdf"
+	}
+	return out
+}

@@ -82,12 +82,12 @@ func (h *Handler) ListProfiles(c *gin.Context) {
 	list := []gin.H{}
 	for rows.Next() {
 		var (
-			id, uid                        uuid.UUID
-			taxpayerType, rif, name, addr  string
-			activity                       *string
-			basis                          string
-			isIVA, isSpecial, isIGTFAgent  bool
-			dependents, yearStart          int
+			id, uid                       uuid.UUID
+			taxpayerType, rif, name, addr string
+			activity                      *string
+			basis                         string
+			isIVA, isSpecial, isIGTFAgent bool
+			dependents, yearStart         int
 		)
 		if err := rows.Scan(&id, &uid, &taxpayerType, &rif, &name, &addr,
 			&activity, &basis, &isIVA, &isSpecial, &isIGTFAgent, &dependents, &yearStart); err != nil {
@@ -385,7 +385,7 @@ func (h *Handler) CreateInvoice(c *gin.Context) {
 	var err error
 
 	var (
-		direction        string          = "compra"
+		direction        string = "compra"
 		expenseClass     *string
 		personalRubro    *string
 		activityCode     *string
@@ -580,7 +580,20 @@ func (h *Handler) CreateInvoice(c *gin.Context) {
 		islrRetencionPct = req.ISLRRetencionPct
 		comprobanteISLR = req.ComprobanteISLR
 		description = req.Description
-		supportFileURL = req.SupportFileURL
+		// Client-supplied URLs are never trusted (stored-XSS / SSRF vector);
+		// support files are only attached via the multipart upload above.
+		if req.SupportFileURL != nil && supportURLRe.MatchString(*req.SupportFileURL) {
+			supportFileURL = req.SupportFileURL
+		}
+	}
+
+	if direction != "compra" && direction != "venta" {
+		c.JSON(http.StatusBadRequest, apiErr("INVALID_DIRECTION", "La dirección debe ser 'compra' o 'venta'"))
+		return
+	}
+	if len(counterpartyName) > 200 || len(invoiceNumber) > 60 || len(controlNumber) > 60 || len(counterpartyRIF) > 20 {
+		c.JSON(http.StatusBadRequest, apiErr("FIELD_TOO_LONG", "Uno o más campos exceden la longitud permitida"))
+		return
 	}
 
 	if invoiceNumber == "" {
@@ -689,7 +702,10 @@ func (h *Handler) GetInvoiceFile(c *gin.Context) {
 	var supportURL *string
 	err = h.store.Pool.QueryRow(c, `SELECT tax_profile_id, support_file_url FROM invoices WHERE id = $1`, invID).Scan(&taxProfileID, &supportURL)
 	if err != nil {
-		c.JSON(http.StatusNotFound, apiErr("NOT_FOUND", "Invoice not found"))
+		c.JSON(http.StatusNotFound, apiErr("NOT_FOUND", "Recurso no encontrado"))
+		return
+	}
+	if !h.authorizeProfile(c, taxProfileID) {
 		return
 	}
 	if supportURL == nil || *supportURL == "" {
@@ -708,13 +724,33 @@ func (h *Handler) GetInvoiceFile(c *gin.Context) {
 		return
 	}
 
+	// Paths are built only from server-side UUIDs; still confirm containment.
+	if !withinDir(files[0], dir) && !withinDir(files[0], filepath.Join("/data/invoices", taxProfileID.String())) {
+		c.JSON(http.StatusNotFound, apiErr("NOT_FOUND", "File not found on disk"))
+		return
+	}
+	ext, _ := safeUploadExt(files[0])
+	c.Header("Content-Disposition", fmt.Sprintf(`inline; filename="soporte-%s%s"`, invID.String(), ext))
+	c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
 	c.File(files[0])
 }
 
 func (h *Handler) OCRInvoice(c *gin.Context) {
+	if _, ok := h.profileParam(c); !ok {
+		return
+	}
 	file, err := c.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "No file uploaded (field 'file' required)"))
+		return
+	}
+	ext, extOK := safeUploadExt(file.Filename)
+	if !extOK {
+		c.JSON(http.StatusUnsupportedMediaType, apiErr("UNSUPPORTED_FILE", "Formato no permitido (use PDF, JPG, PNG o WebP)"))
+		return
+	}
+	if file.Size > maxReceiptBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, apiErr("FILE_TOO_LARGE", "El soporte excede 10 MB"))
 		return
 	}
 
@@ -727,7 +763,7 @@ func (h *Handler) OCRInvoice(c *gin.Context) {
 
 	var reqBody bytes.Buffer
 	writer := multipart.NewWriter(&reqBody)
-	part, err := writer.CreateFormFile("file", file.Filename)
+	part, err := writer.CreateFormFile("file", "receipt"+ext)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, apiErr("FILE_ERROR", "Failed to create multipart part"))
 		return
@@ -750,12 +786,13 @@ func (h *Handler) OCRInvoice(c *gin.Context) {
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, apiErr("WORKER_ERROR", fmt.Sprintf("Failed to contact OCR worker: %v", err)))
+		log.Printf("[OCRInvoice] worker unreachable: %v", err)
+		c.JSON(http.StatusBadGateway, apiErr("WORKER_ERROR", "El servicio de OCR no está disponible"))
 		return
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, apiErr("WORKER_ERROR", "Failed to read OCR worker response"))
 		return
@@ -809,10 +846,14 @@ func (h *Handler) Reconcile(c *gin.Context) {
 		InvoiceIDs     []uuid.UUID `json:"invoice_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", err.Error()))
+		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "Cuerpo JSON inválido"))
 		return
 	}
 
+	if len(req.TransactionIDs) > 200 || len(req.InvoiceIDs) > 200 {
+		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "Demasiados elementos en una sola conciliación"))
+		return
+	}
 	if len(req.TransactionIDs) == 0 || len(req.InvoiceIDs) == 0 {
 		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "At least one transaction and invoice required"))
 		return
@@ -820,11 +861,8 @@ func (h *Handler) Reconcile(c *gin.Context) {
 
 	// Begin atomic transaction
 	err = pgx.BeginTxFunc(c, h.store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// Fetch user id from profile
-		var userID uuid.UUID
-		if err := tx.QueryRow(c, `SELECT user_id FROM tax_profiles WHERE id = $1`, profileID).Scan(&userID); err != nil {
-			return err
-		}
+		// Audit trail records the authenticated caller.
+		userID := auth.UserID(c)
 
 		// Lock invoices and check pending
 		type invPending struct {
@@ -842,7 +880,7 @@ func (h *Handler) Reconcile(c *gin.Context) {
 				SELECT i.monto_neto_a_pagar, s.pendiente, i.direction, i.invoice_date
 				FROM invoices i
 				JOIN invoice_settlement s ON s.invoice_id = i.id
-				WHERE i.id = $1 FOR UPDATE OF i`, invID).
+				WHERE i.id = $1 AND i.tax_profile_id = $2 FOR UPDATE OF i`, invID, profileID).
 				Scan(&ip.netPay, &ip.pending, &ip.direction, &ip.date)
 			if err != nil {
 				return err
@@ -865,7 +903,7 @@ func (h *Handler) Reconcile(c *gin.Context) {
 			err := tx.QueryRow(c, `
 				SELECT tx_date, GREATEST(debit, credit),
 				       COALESCE((SELECT SUM(amount_tx_ccy) FROM reconciliation_matches WHERE transaction_id = $1), 0)
-				FROM transactions WHERE id = $1 FOR UPDATE`, tid).
+				FROM transactions WHERE id = $1 AND tax_profile_id = $2 FOR UPDATE`, tid, profileID).
 				Scan(&ti.date, &ti.amountVES, &applied)
 			if err != nil {
 				return err
@@ -912,15 +950,20 @@ func (h *Handler) Reconcile(c *gin.Context) {
 			_, _ = tx.Exec(c, `
 				UPDATE transactions
 				SET category = $2::tx_category, category_source = 'match'
-				WHERE id = $1 AND category = 'sin_clasificar'`,
-				t.id, category)
+				WHERE id = $1 AND tax_profile_id = $3 AND category = 'sin_clasificar'`,
+				t.id, category, profileID)
 		}
 
 		return nil
 	})
 
 	if err != nil {
-		c.JSON(http.StatusConflict, apiErr("RECONCILIATION_FAILED", err.Error()))
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, apiErr("NOT_FOUND", "Factura o movimiento no encontrado en este perfil"))
+			return
+		}
+		log.Printf("[Reconcile] %v", err)
+		c.JSON(http.StatusConflict, apiErr("RECONCILIATION_FAILED", "No se pudo conciliar la operación"))
 		return
 	}
 
@@ -928,6 +971,9 @@ func (h *Handler) Reconcile(c *gin.Context) {
 }
 
 func (h *Handler) GetSuggestions(c *gin.Context) {
+	if _, ok := h.profileParam(c); !ok {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"suggestions": []any{}})
 }
 
@@ -951,7 +997,16 @@ func (h *Handler) CreateBridgeOperation(c *gin.Context) {
 		Notes      string          `json:"notes"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", err.Error()))
+		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "Cuerpo JSON inválido"))
+		return
+	}
+	if !identRe.MatchString(req.Kind) || !req.AmountVES.IsPositive() {
+		c.JSON(http.StatusBadRequest, apiErr("BAD_REQUEST", "Tipo de operación o monto inválido"))
+		return
+	}
+
+	personProfile, companyProfile, ok := h.authorizeLink(c, linkID)
+	if !ok {
 		return
 	}
 
@@ -961,18 +1016,26 @@ func (h *Handler) CreateBridgeOperation(c *gin.Context) {
 	}
 
 	err = pgx.BeginTxFunc(c, h.store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var userID uuid.UUID
-		err := tx.QueryRow(c, `
-			SELECT u.id FROM profile_links l
-			JOIN tax_profiles p ON p.id = l.person_profile_id
-			JOIN users u ON u.id = p.user_id
-			WHERE l.id = $1`, linkID).Scan(&userID)
-		if err != nil {
-			return err
+		userID := auth.UserID(c)
+
+		// Referenced rows must belong to the two profiles of this link.
+		if req.PersonTxID != nil {
+			var n int
+			if err := tx.QueryRow(c, `SELECT count(*) FROM transactions WHERE id = $1 AND tax_profile_id = $2`,
+				*req.PersonTxID, personProfile).Scan(&n); err != nil || n == 0 {
+				return pgx.ErrNoRows
+			}
+		}
+		if req.InvoiceID != nil {
+			var n int
+			if err := tx.QueryRow(c, `SELECT count(*) FROM invoices WHERE id = $1 AND tax_profile_id = $2`,
+				*req.InvoiceID, companyProfile).Scan(&n); err != nil || n == 0 {
+				return pgx.ErrNoRows
+			}
 		}
 
 		var opID uuid.UUID
-		err = tx.QueryRow(c, `
+		err := tx.QueryRow(c, `
 			INSERT INTO interprofile_operations (
 				link_id, kind, op_date, currency, amount_ccy, amount_ves,
 				person_tx_id, notes, created_by
@@ -984,8 +1047,7 @@ func (h *Handler) CreateBridgeOperation(c *gin.Context) {
 		}
 
 		if req.InvoiceID != nil {
-			var companyProfileID uuid.UUID
-			_ = tx.QueryRow(c, `SELECT company_profile_id FROM profile_links WHERE id = $1`, linkID).Scan(&companyProfileID)
+			companyProfileID := companyProfile
 			_, err = tx.Exec(c, `
 				INSERT INTO reconciliation_matches (
 					tax_profile_id, invoice_id, interprofile_op_id, match_date,
@@ -1000,12 +1062,16 @@ func (h *Handler) CreateBridgeOperation(c *gin.Context) {
 		if req.PersonTxID != nil {
 			_, _ = tx.Exec(c, `
 				UPDATE transactions SET category = 'puente_socio', category_source = 'match'
-				WHERE id = $1`, *req.PersonTxID)
+				WHERE id = $1 AND tax_profile_id = $2`, *req.PersonTxID, personProfile)
 		}
 		return nil
 	})
 
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, apiErr("NOT_FOUND", "Recurso no encontrado"))
+			return
+		}
 		internalError(c, "DB_ERROR", err)
 		return
 	}
@@ -1017,6 +1083,10 @@ func (h *Handler) GetPartnerBalance(c *gin.Context) {
 	linkID, err := uuid.Parse(c.Param("link_id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, apiErr("INVALID_ID", "Invalid link UUID"))
+		return
+	}
+
+	if _, _, ok := h.authorizeLink(c, linkID); !ok {
 		return
 	}
 
@@ -1043,6 +1113,10 @@ func (h *Handler) MonthlyClose(c *gin.Context) {
 	}
 	var err error
 	period := c.Param("period") // e.g. "2026-09"
+	if !periodRe.MatchString(period) {
+		c.JSON(http.StatusBadRequest, apiErr("INVALID_PERIOD", "El período debe tener formato AAAA-MM"))
+		return
+	}
 
 	// 1. Invoices for this month
 	rows, err := h.store.Pool.Query(c, `
@@ -1127,9 +1201,9 @@ func (h *Handler) MonthlyClose(c *gin.Context) {
 			"saldo_a_pagar":           ivaSummary.APagar,
 		},
 		"municipal": gin.H{
-			"total_tax_due":        muniSummary.ImpuestoVES,
-			"minimum_tax_applied":  false,
-			"lines":                muniSummary.Lines,
+			"total_tax_due":       muniSummary.ImpuestoVES,
+			"minimum_tax_applied": false,
+			"lines":               muniSummary.Lines,
 		},
 		"declarations": []gin.H{
 			{"type": "IVA", "status": "calculada", "amount": ivaSummary.APagar},
@@ -1139,5 +1213,65 @@ func (h *Handler) MonthlyClose(c *gin.Context) {
 }
 
 func (h *Handler) EstimateISLR(c *gin.Context) {
+	if _, ok := h.profileParam(c); !ok {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"estimate": "calculated"})
+}
+
+var (
+	identRe      = regexp.MustCompile(`^[a-z_]{1,40}$`)
+	periodRe     = regexp.MustCompile(`^\d{4}-(0[1-9]|1[0-2])$`)
+	dateRe       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	supportURLRe = regexp.MustCompile(`^/v1/invoices/[0-9a-f-]{36}/file$`)
+)
+
+// maxReceiptBytes bounds invoice/receipt support uploads.
+const maxReceiptBytes = 10 << 20
+
+var allowedUploadExts = map[string]bool{".pdf": true, ".jpg": true, ".jpeg": true, ".png": true, ".webp": true}
+
+// safeUploadExt returns the lower-cased extension of name when it is in the
+// allow-list. The client filename is never used to build a path.
+func safeUploadExt(name string) (string, bool) {
+	ext := strings.ToLower(filepath.Ext(filepath.Base(name)))
+	return ext, allowedUploadExts[ext]
+}
+
+// withinDir reports whether path resolves inside dir (path-traversal guard).
+func withinDir(path, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func validDateParam(v string) bool {
+	if v == "" {
+		return true
+	}
+	if !dateRe.MatchString(v) {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", v)
+	return err == nil
+}
+
+// authorizeLink checks the caller owns either side of a Socio↔PyME link and
+// returns both profile ids.
+func (h *Handler) authorizeLink(c *gin.Context, linkID uuid.UUID) (person, company uuid.UUID, ok bool) {
+	err := h.store.Pool.QueryRow(c, `
+		SELECT person_profile_id, company_profile_id FROM profile_links WHERE id = $1`, linkID).
+		Scan(&person, &company)
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusNotFound, apiErr("NOT_FOUND", "Recurso no encontrado"))
+		return uuid.Nil, uuid.Nil, false
+	}
+	if auth.IsAdmin(c) {
+		return person, company, true
+	}
+	uid := auth.UserID(c)
+	if h.store.UserOwnsProfile(c, uid, person) || h.store.UserOwnsProfile(c, uid, company) {
+		return person, company, true
+	}
+	c.AbortWithStatusJSON(http.StatusNotFound, apiErr("NOT_FOUND", "Recurso no encontrado"))
+	return uuid.Nil, uuid.Nil, false
 }

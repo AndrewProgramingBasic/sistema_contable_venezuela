@@ -216,7 +216,7 @@ func TestLedger_Case4_CobroUSD_Zelle(t *testing.T) {
 		Date:             parseDate("2026-09-10"),
 		AmountInvoiceCcy: decimal.NewFromInt(116),
 		AmountVES:        decimal.RequireFromString("4872.00"), // 116 * 42
-		IGTFVES:          decimal.RequireFromString("146.16"), // 3.48 * 42
+		IGTFVES:          decimal.RequireFromString("146.16"),  // 3.48 * 42
 	}
 
 	period := Period{Start: parseDate("2026-09-01"), End: parseDate("2026-09-30")}
@@ -405,4 +405,3 @@ func TestLedger_BuildMunicipal(t *testing.T) {
 	assert.True(t, summaryCobrado.Lines[0].BaseVES.Equal(decimal.NewFromInt(50000)))
 	assert.True(t, summaryCobrado.Lines[0].ImpuestoVES.Equal(decimal.NewFromInt(750))) // 50,000 * 0.015 = 750
 }
-

@@ -39,12 +39,12 @@ func (d DesgravamenesDetallados) TotalUT(ut decimal.Decimal) (decimal.Decimal, e
 }
 
 type PNRInput struct {
-	IngresosBrutosVES          decimal.Decimal
-	EnriquecimientoNetoVES     decimal.Decimal
-	UT                         decimal.Decimal
-	CargasFamiliares           int
-	Detallados                 DesgravamenesDetallados
-	RetencionesYAnticiposVES   decimal.Decimal
+	IngresosBrutosVES        decimal.Decimal
+	EnriquecimientoNetoVES   decimal.Decimal
+	UT                       decimal.Decimal
+	CargasFamiliares         int
+	Detallados               DesgravamenesDetallados
+	RetencionesYAnticiposVES decimal.Decimal
 }
 
 type PNROption struct {
@@ -117,4 +117,3 @@ func CalculatePNR(in PNRInput, t1 Tariff) (PNRResult, error) {
 		APagarVES:         impVES.Sub(in.RetencionesYAnticiposVES),
 	}, nil
 }
-

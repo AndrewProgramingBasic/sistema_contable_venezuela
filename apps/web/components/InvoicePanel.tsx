@@ -41,6 +41,7 @@ export const InvoicePanel: React.FC<InvoicePanelProps> = ({
 }) => {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [previewFileUrl, setPreviewFileUrl] = useState<string | null>(null);
+  const [previewIsPdf, setPreviewIsPdf] = useState<boolean>(false);
 
   const filteredInvoices = invoices
     .filter((f) => {
@@ -140,11 +141,21 @@ export const InvoicePanel: React.FC<InvoicePanelProps> = ({
                     {f.support_file_url && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const targetUrl = f.support_file_url?.startsWith('http')
-                            ? f.support_file_url
-                            : api.getInvoiceFileUrl(f.id);
-                          setPreviewFileUrl(targetUrl);
+                        onClick={async () => {
+                          const url = f.support_file_url || '';
+                          // Local previews (blob:/data:) open directly; server files need the session token.
+                          if (url.startsWith('blob:') || url.startsWith('data:')) {
+                            setPreviewIsPdf(url.toLowerCase().endsWith('.pdf') || url.startsWith('data:application/pdf'));
+                            setPreviewFileUrl(url);
+                            return;
+                          }
+                          try {
+                            const file = await api.fetchInvoiceFileObjectUrl(f.id);
+                            setPreviewIsPdf(file.isPdf);
+                            setPreviewFileUrl(file.url);
+                          } catch (err) {
+                            onToast?.(err instanceof Error ? err.message : 'No se pudo abrir el soporte');
+                          }
                         }}
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-medium transition cursor-pointer"
                         title="Ver comprobante o foto de ticket"
@@ -282,7 +293,7 @@ export const InvoicePanel: React.FC<InvoicePanelProps> = ({
               </button>
             </div>
             <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-slate-100/60 min-h-[350px]">
-              {previewFileUrl.toLowerCase().endsWith('.pdf') ? (
+              {previewIsPdf ? (
                 <iframe src={previewFileUrl} className="w-full h-[550px] rounded-lg border border-slate-200" />
               ) : (
                 <img

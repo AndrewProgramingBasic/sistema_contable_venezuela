@@ -190,4 +190,3 @@ func (c *Client) ParseReader(ctx context.Context, r io.Reader, filename string, 
 
 	return res, nil
 }
-

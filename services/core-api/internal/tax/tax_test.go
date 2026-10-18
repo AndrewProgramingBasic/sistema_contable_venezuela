@@ -108,4 +108,3 @@ func TestIGTFFor(t *testing.T) {
 	assert.Equal(t, IGTFBankDebited, role2)
 	assert.True(t, amt2.Equal(d0))
 }
-

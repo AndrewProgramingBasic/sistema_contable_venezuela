@@ -101,6 +101,7 @@ func ValidateJWT(tokenStr string) (*Claims, error) {
 		jwt.WithIssuer(jwtIssuer),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
+		jwt.WithLeeway(30*time.Second), // tolerate small clock skew between hosts/containers
 	)
 
 	if err != nil || !token.Valid {

@@ -1,8 +1,9 @@
+import os
 import pg8000.native
 
 conn = pg8000.native.Connection(
     user="aandra05",
-    password="oz9yP!;IQ6:7^#V#Qi?b9Q72b:*').4",
+    password=os.environ["PGPASSWORD"],
     host="localhost",
     port=5432,
     database="seniat_banco"

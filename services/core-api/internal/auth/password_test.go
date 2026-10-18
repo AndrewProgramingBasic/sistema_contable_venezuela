@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,7 @@ func TestValidatePassword(t *testing.T) {
 		pw      string
 		wantErr error
 	}{
-		{"Valid admin password", "A29593219ann.", nil},
+		{"Valid admin password", "Ejemplo2026.Seguro", nil},
 		{"Valid complex password", "Fiscal2026!", nil},
 		{"Too short", "Ab1!", ErrPasswordTooShort},
 		{"No uppercase", "password123!", ErrPasswordNoUpper},
@@ -37,7 +38,7 @@ func TestValidatePassword(t *testing.T) {
 }
 
 func TestArgon2idHashAndVerify(t *testing.T) {
-	pw := "A29593219ann."
+	pw := "Ejemplo2026.Seguro"
 
 	hash, err := HashPassword(pw)
 	require.NoError(t, err)
@@ -55,25 +56,25 @@ func TestArgon2idHashAndVerify(t *testing.T) {
 }
 
 func TestJWTGenerationAndValidation(t *testing.T) {
-	secret := "test-jwt-secret-key-at-least-32-chars-long"
 	userID := uuid.New()
 	email := "andradeandradeje@gmail.com"
 	role := "admin"
 	fullName := "Andrew Andrade"
 
-	token, err := GenerateJWT(secret, userID, email, role, fullName, 1*time.Hour)
+	token, err := GenerateJWT(userID, email, role, fullName, 1*time.Hour)
 	require.NoError(t, err)
 	assert.NotEmpty(t, token)
 
-	claims, err := ValidateJWT(secret, token)
+	claims, err := ValidateJWT(token)
 	require.NoError(t, err)
 	assert.Equal(t, userID, claims.UserID)
 	assert.Equal(t, email, claims.Email)
 	assert.Equal(t, role, claims.Role)
 	assert.Equal(t, fullName, claims.FullName)
 
-	// Invalid secret
-	_, err = ValidateJWT("wrong-secret-key", token)
+	// Token signed with a different key must be rejected
+	forged, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("wrong-secret-key-wrong-secret-key-xx"))
+	require.NoError(t, err)
+	_, err = ValidateJWT(forged)
 	assert.Error(t, err)
 }
-

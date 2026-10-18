@@ -1,8 +1,10 @@
 """FastAPI entrypoint for pdf-worker microservice."""
 from __future__ import annotations
 
+import hmac
 import io
 import json
+import logging
 import os
 import time
 from typing import Annotated
@@ -35,10 +37,81 @@ from app.invoice_ocr import (
 from app.parsers import PARSERS
 from app.validation import dedupe_keys, validate_statement
 
-app = FastAPI(title="PDF Worker", version="1.1.0")
+logger = logging.getLogger("pdf-worker")
 
-INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "fiscal-saas-internal-secret")
-MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
+# Internal service: no interactive docs surface.
+app = FastAPI(title="PDF Worker", version="1.2.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "")
+MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB (bank statements)
+MAX_RECEIPT_SIZE = 10 * 1024 * 1024  # 10 MB (invoice photos / PDFs)
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "60"))
+ALLOWED_RECEIPT_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+
+if len(INTERNAL_TOKEN) < 16:
+    logger.warning("INTERNAL_TOKEN missing or too short: every protected endpoint will return 401")
+
+
+def is_authorized(token: str | None) -> bool:
+    """Constant-time comparison of the shared internal token.
+
+    An unset/short server token never authorizes anything (fail closed).
+    """
+    if not token or len(INTERNAL_TOKEN) < 16:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8"))
+
+
+async def read_limited(file: UploadFile, limit: int) -> bytes | None:
+    """Read at most limit bytes; returns None when the upload is larger."""
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        return None
+    return content
+
+
+def safe_receipt_name(filename: str | None) -> str | None:
+    """Reduce a client filename to 'receipt<ext>' with an allow-listed ext."""
+    base = os.path.basename((filename or "receipt.jpg").replace("\\", "/"))
+    ext = os.path.splitext(base)[1].lower()
+    if ext not in ALLOWED_RECEIPT_EXTS:
+        return None
+    return f"receipt{ext}"
+
+
+def unauthorized():
+    return error_response(
+        "UNAUTHORIZED",
+        "Missing or invalid X-Internal-Token",
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        retryable=False,
+    )
+
+
+def too_large(limit: int):
+    return error_response(
+        "FILE_TOO_LARGE",
+        f"El archivo supera el tamaño máximo permitido de {limit // (1024 * 1024)} MB",
+        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        retryable=False,
+    )
+
+
+def check_pdf_pages(content: bytes):
+    """Reject receipt PDFs that are not PDFs or exceed the page budget."""
+    if not content.startswith(b"%PDF-"):
+        return error_response("PDF_CORRUPTED", "El archivo no es un documento PDF válido")
+    try:
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            if len(pdf.pages) > 5:
+                return error_response(
+                    "PDF_TOO_MANY_PAGES",
+                    "Una factura no puede exceder 5 páginas",
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                )
+    except Exception:
+        return error_response("PDF_CORRUPTED", "No se pudo abrir el archivo PDF")
+    return None
 
 
 @app.get("/healthz")
@@ -71,14 +144,9 @@ async def parse_statement(
 ):
     start_time = time.perf_counter()
 
-    # 1. Validate internal auth token
-    if not x_internal_token or x_internal_token != INTERNAL_TOKEN:
-        return error_response(
-            "UNAUTHORIZED",
-            "Missing or invalid X-Internal-Token",
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            retryable=False,
-        )
+    # 1. Validate internal auth token (constant time)
+    if not is_authorized(x_internal_token):
+        return unauthorized()
 
     # 2. Parse optional metadata
     meta_dict = {}
@@ -90,15 +158,10 @@ async def parse_statement(
 
     job_id = meta_dict.get("job_id") or meta_dict.get("statement_id") or x_request_id
 
-    # 3. Read and validate file content
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        return error_response(
-            "FILE_TOO_LARGE",
-            f"El archivo supera el tamaño máximo permitido de 20 MB ({len(content)} bytes)",
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            retryable=False,
-        )
+    # 3. Read and validate file content (bounded read: never buffer more than the limit)
+    content = await read_limited(file, MAX_FILE_SIZE)
+    if content is None:
+        return too_large(MAX_FILE_SIZE)
 
     if len(content) < 5 or not content.startswith(b"%PDF-"):
         return error_response(
@@ -116,12 +179,20 @@ async def parse_statement(
         err_msg = str(e).lower()
         if "password" in err_msg or "encrypted" in err_msg:
             return error_response("PDF_PASSWORD_REQUIRED", "El archivo PDF está protegido con contraseña", retryable=False)
-        return error_response("PDF_CORRUPTED", f"Error al abrir el archivo PDF: {e}", retryable=False)
+        logger.info("pdf open failed: %s", e)
+        return error_response("PDF_CORRUPTED", "No se pudo abrir el archivo PDF", retryable=False)
 
     try:
         page_count = len(pdf.pages)
         if page_count == 0:
             return error_response("PDF_CORRUPTED", "El archivo PDF no contiene páginas", retryable=False)
+        if page_count > MAX_PDF_PAGES:
+            return error_response(
+                "PDF_TOO_MANY_PAGES",
+                f"El extracto tiene {page_count} páginas; el máximo permitido es {MAX_PDF_PAGES}",
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                retryable=False,
+            )
 
         # 5. Extract first page text for bank detection
         first_page_text = pdf.pages[0].extract_text(x_tolerance=1.5) or ""
@@ -154,9 +225,11 @@ async def parse_statement(
                 return error_response("PDF_NO_TEXT_LAYER", ve_str, retryable=False)
             if "PDF_CORRUPTED" in ve_str:
                 return error_response("PDF_CORRUPTED", ve_str, retryable=False)
-            return error_response("INTERNAL_ERROR", f"Error de parseo: {ve}", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, retryable=False)
-        except Exception as e:
-            return error_response("INTERNAL_ERROR", f"Excepción durante el parseo: {e}", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, retryable=True)
+            logger.warning("parser ValueError: %s", ve)
+            return error_response("INTERNAL_ERROR", "Error de parseo del extracto", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, retryable=False)
+        except Exception:
+            logger.exception("unexpected parser failure")
+            return error_response("INTERNAL_ERROR", "Excepción durante el parseo", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, retryable=True)
 
         # 8. Validation and dedupe keys
         val_info, stmt_status = validate_statement(parsed)
@@ -253,24 +326,24 @@ async def parse_receipt(
     file: UploadFile = File(...),
     x_internal_token: Annotated[str | None, Header(alias="X-Internal-Token")] = None,
 ):
-    if not x_internal_token or x_internal_token != INTERNAL_TOKEN:
+    if not is_authorized(x_internal_token):
+        return unauthorized()
+
+    filename = safe_receipt_name(file.filename)
+    if filename is None:
         return error_response(
-            "UNAUTHORIZED",
-            "Missing or invalid X-Internal-Token",
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            retryable=False,
+            "UNSUPPORTED_FILE",
+            "Formato no permitido (use PDF, JPG, PNG o WebP)",
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
         )
 
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        return error_response(
-            "FILE_TOO_LARGE",
-            f"El archivo supera el tamaño máximo permitido de 20 MB ({len(content)} bytes)",
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            retryable=False,
-        )
-
-    filename = file.filename or "receipt.jpg"
+    content = await read_limited(file, MAX_RECEIPT_SIZE)
+    if content is None:
+        return too_large(MAX_RECEIPT_SIZE)
+    if filename.endswith(".pdf"):
+        page_error = check_pdf_pages(content)
+        if page_error is not None:
+            return page_error
     parsed_result = process_invoice_file(content, filename)
     return parsed_result
 
@@ -286,31 +359,32 @@ async def compress_receipt_endpoint(
     file: UploadFile = File(...),
     x_internal_token: Annotated[str | None, Header(alias="X-Internal-Token")] = None,
 ):
-    if not x_internal_token or x_internal_token != INTERNAL_TOKEN:
+    if not is_authorized(x_internal_token):
+        return unauthorized()
+
+    filename = safe_receipt_name(file.filename)
+    if filename is None:
         return error_response(
-            "UNAUTHORIZED",
-            "Missing or invalid X-Internal-Token",
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            retryable=False,
+            "UNSUPPORTED_FILE",
+            "Formato no permitido (use PDF, JPG, PNG o WebP)",
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
         )
 
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        return error_response(
-            "FILE_TOO_LARGE",
-            f"El archivo supera el tamaño máximo permitido de 20 MB ({len(content)} bytes)",
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            retryable=False,
-        )
-
-    filename = file.filename or "receipt.jpg"
+    content = await read_limited(file, MAX_RECEIPT_SIZE)
+    if content is None:
+        return too_large(MAX_RECEIPT_SIZE)
+    if filename.endswith(".pdf"):
+        page_error = check_pdf_pages(content)
+        if page_error is not None:
+            return page_error
     compressed_bytes, mime_type, size_bytes = compress_receipt_image(content, filename)
     return Response(
         content=compressed_bytes,
         media_type=mime_type,
         headers={
             "X-Compressed-Size": str(size_bytes),
-            "Content-Disposition": f'inline; filename="{os.path.splitext(filename)[0]}.webp"',
+            "Content-Disposition": 'inline; filename="receipt.webp"',
+            "X-Content-Type-Options": "nosniff",
         },
     )
 

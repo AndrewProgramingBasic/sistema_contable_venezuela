@@ -92,6 +92,8 @@ export interface Invoice {
   total: number;
   ivaRetPct?: number;
   ivaRet: number;
+  /** Nro de comprobante de retención de IVA emitido por el agente de retención */
+  comprobanteIva?: string;
   islrPct?: number;
   islrRet: number;
   activity?: string;

@@ -67,7 +67,7 @@ export const StatementUploadModal: React.FC<StatementUploadModalProps> = ({
     setError(null);
 
     try {
-      const res = await api.uploadStatement(file, selectedAccountId);
+      const res = await api.uploadStatement(file, selectedAccountId, profile.id);
       setUploadResult(res);
       onSuccess(res);
     } catch (err: any) {

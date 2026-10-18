@@ -52,4 +52,3 @@ func SummarizeIVA(in IVAInput) IVASummary {
 
 	return s
 }
-

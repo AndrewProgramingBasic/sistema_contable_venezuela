@@ -30,7 +30,12 @@ import {
   invStatus,
   bankLabel,
   NEEDS_SUPPORT,
+  computeIVA,
+  computeMuni,
 } from '@/lib/utils';
+import { buildBankLedger, openBalance, periodLabel } from '@/lib/reports';
+import { downloadCSV } from '@/lib/csv';
+import { KpiStrip, KpiValues } from '@/components/KpiStrip';
 import { api } from '@/lib/api';
 import { AppHeader } from '@/components/AppHeader';
 import { StatementNotes } from '@/components/StatementNotes';
@@ -557,6 +562,31 @@ export default function Home() {
     say(`Factura ${newInv.num} (${newInv.party}) registrada exitosamente.`);
   };
 
+  const kpis: KpiValues = useMemo(() => {
+    const p = currentProfile;
+    const open = (dir: 'venta' | 'compra') => p.invoices.filter((f) => f.dir === dir && getPending(f) > 0.005);
+    return {
+      bankBalance: r2(p.txs.reduce((s, t) => s + t.credit - t.debit, 0)),
+      receivables: openBalance(p.invoices, matches, 'venta'),
+      receivablesCount: open('venta').length,
+      payables: openBalance(p.invoices, matches, 'compra'),
+      payablesCount: open('compra').length,
+      monthlyTax: r2(
+        computeIVA(p, p.invoices, month).aPagar + computeMuni(p, p.invoices, matches, month).total
+      ),
+      monthLabel: periodLabel(month),
+    };
+  }, [currentProfile, matches, month, getPending]);
+
+  const handleExportLedger = () => {
+    const p = currentProfile;
+    downloadCSV(
+      `libro_conciliacion_bancaria_${p.rif}.csv`,
+      buildBankLedger(p, p.txs, p.invoices, matches, getTxStatus)
+    );
+    say('Libro de conciliación bancaria exportado.');
+  };
+
   const handleUpdateDependents = (count: number) => {
     setProfiles((prev) => {
       const pnr = prev.pnr;
@@ -582,12 +612,15 @@ export default function Home() {
         onOpenUpload={() => setIsUploadOpen(true)}
       />
 
-      <main className="max-w-[1500px] w-full mx-auto px-4 py-5 space-y-5 flex-1">
+      <main className="max-w-[1500px] w-full mx-auto px-3 sm:px-4 py-5 space-y-5 flex-1 min-w-0">
+        {/* Headline KPIs */}
+        <KpiStrip values={kpis} />
+
         {/* Accounts & statement notes */}
         <StatementNotes profile={currentProfile} />
 
         {/* Split Screen: Bank Movements and Invoices */}
-        <section className="grid lg:grid-cols-2 gap-5">
+        <section className="grid lg:grid-cols-2 gap-5 min-w-0">
           <BankPanel
             profile={currentProfile}
             transactions={currentProfile.txs}
@@ -603,6 +636,7 @@ export default function Home() {
             onAcceptSuggestion={handleAcceptSuggestion}
             onOpenBridge={(t) => setBridgeTx(t)}
             onOpenUpload={() => setIsUploadOpen(true)}
+            onExportLedger={handleExportLedger}
           />
 
           <InvoicePanel

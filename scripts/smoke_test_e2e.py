@@ -13,7 +13,7 @@ PJ_PROFILE_ID = "22222222-2222-2222-2222-222222222222"
 def get_db():
     conn = pg8000.native.Connection(
         user="aandra05",
-        password="oz9yP!;IQ6:7^#V#Qi?b9Q72b:*').4",
+        password=os.environ["PGPASSWORD"],
         host="localhost",
         port=5432,
         database="seniat_banco"

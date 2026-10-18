@@ -66,11 +66,11 @@ cp .env.example .env
 Asegúrate de configurar `DATABASE_URL` adecuadamente:
 - **Si PostgreSQL corre en un contenedor Docker en `programdorandrew`:**
   ```env
-  DATABASE_URL=postgres://aandra05:oz9yP%21%3BIQ6%3A7%5E%23V%23Qi%3Fb9Q72b%3A%2A%27%29.4@<nombre_contenedor_postgres>:5432/seniat_banco?sslmode=disable&search_path=bancaria,public
+  DATABASE_URL=postgres://USUARIO:CLAVE_URL_ENCODED@<nombre_contenedor_postgres>:5432/seniat_banco?sslmode=disable&search_path=bancaria,public
   ```
 - **Si PostgreSQL corre en el host nativo (o mapeado a localhost en el host de Docker):**
   ```env
-  DATABASE_URL=postgres://aandra05:oz9yP%21%3BIQ6%3A7%5E%23V%23Qi%3Fb9Q72b%3A%2A%27%29.4@host.docker.internal:5432/seniat_banco?sslmode=disable&search_path=bancaria,public
+  DATABASE_URL=postgres://USUARIO:CLAVE_URL_ENCODED@host.docker.internal:5432/seniat_banco?sslmode=disable&search_path=bancaria,public
   ```
 
 ---

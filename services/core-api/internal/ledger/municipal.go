@@ -99,4 +99,3 @@ func BuildMunicipal(month Period, invs []Invoice, ms []Match, l Ledger, acts map
 	s.ImpuestoVES = decimal.Max(total, minimoVES)
 	return s
 }
-

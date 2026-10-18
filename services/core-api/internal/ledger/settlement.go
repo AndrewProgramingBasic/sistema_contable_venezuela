@@ -45,4 +45,3 @@ func ExpectedNets(f Invoice, ivaPcts, islrPcts []decimal.Decimal) []decimal.Deci
 	}
 	return out
 }
-

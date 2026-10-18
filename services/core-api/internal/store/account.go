@@ -76,4 +76,3 @@ func ResolveAccount(ctx context.Context, tx pgx.Tx, profileID uuid.UUID, bankCod
 
 	return accID, nil
 }
-

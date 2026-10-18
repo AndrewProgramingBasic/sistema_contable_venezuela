@@ -34,4 +34,3 @@ func IGTFFor(p PaymentCtx, amountVES, rateDivisas decimal.Decimal) (IGTFRole, de
 	}
 	return IGTFNone, d0
 }
-

@@ -56,4 +56,3 @@ func SendVerificationEmail(toEmail, code string) error {
 	log.Printf("[SMTP-SUCCESS] Verification email sent to %s", toEmail)
 	return nil
 }
-

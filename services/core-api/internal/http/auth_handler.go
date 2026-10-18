@@ -2,9 +2,12 @@ package http
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -38,9 +41,24 @@ type ResendCodeRequest struct {
 func generateOTPCode() string {
 	n, err := rand.Int(rand.Reader, big.NewInt(900000))
 	if err != nil {
-		return "123456"
+		// Never fall back to a predictable code.
+		log.Fatalf("crypto/rand failure generating OTP: %v", err)
 	}
 	return fmt.Sprintf("%06d", n.Int64()+100000)
+}
+
+// normalizeEmail lower-cases and validates an address, rejecting anything
+// that could inject SMTP headers (CR/LF) or carry a display name.
+func normalizeEmail(raw string) (string, bool) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if len(email) > 254 || strings.ContainsAny(email, "\r\n<>\"") {
+		return "", false
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email || !strings.Contains(email[strings.LastIndex(email, "@"):], ".") {
+		return "", false
+	}
+	return email, true
 }
 
 func (h *Handler) Register(c *gin.Context) {
@@ -50,9 +68,16 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	if !strings.Contains(email, "@") || !strings.Contains(email, ".") {
+	email, valid := normalizeEmail(req.Email)
+	if !valid {
 		c.JSON(http.StatusBadRequest, apiErr("INVALID_EMAIL", "El formato del correo electrónico no es válido"))
+		return
+	}
+	if !h.authLimiter.AllowEmail(c, email) {
+		return
+	}
+	if n := len(strings.TrimSpace(req.FullName)); n == 0 || n > 120 {
+		c.JSON(http.StatusBadRequest, apiErr("INVALID_NAME", "El nombre completo es inválido"))
 		return
 	}
 
@@ -95,10 +120,10 @@ func (h *Handler) Register(c *gin.Context) {
 		_ = auth.SendVerificationEmail(email, code)
 
 		c.JSON(http.StatusOK, gin.H{
-			"status":   "pending_verification",
-			"user_id":  existingID,
-			"email":    email,
-			"message":  "Código de verificación reenviado a tu correo electrónico.",
+			"status":  "pending_verification",
+			"user_id": existingID,
+			"email":   email,
+			"message": "Código de verificación reenviado a tu correo electrónico.",
 		})
 		return
 	}
@@ -117,7 +142,8 @@ func (h *Handler) Register(c *gin.Context) {
 		VALUES ($1, $2, $3, $4, 'owner', FALSE)
 	`, userID, email, hash, strings.TrimSpace(req.FullName))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", fmt.Sprintf("Error al crear usuario: %v", err)))
+		log.Printf("[Register] insert user: %v", err)
+		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", "Error al crear usuario"))
 		return
 	}
 
@@ -137,10 +163,10 @@ func (h *Handler) Register(c *gin.Context) {
 	_ = auth.SendVerificationEmail(email, code)
 
 	c.JSON(http.StatusCreated, gin.H{
-		"status":   "pending_verification",
-		"user_id":  userID,
-		"email":    email,
-		"message":  "Cuenta registrada. Hemos enviado un código de verificación de 6 dígitos a tu correo electrónico.",
+		"status":  "pending_verification",
+		"user_id": userID,
+		"email":   email,
+		"message": "Cuenta registrada. Hemos enviado un código de verificación de 6 dígitos a tu correo electrónico.",
 	})
 }
 
@@ -151,8 +177,16 @@ func (h *Handler) VerifyEmail(c *gin.Context) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email, valid := normalizeEmail(req.Email)
 	code := strings.TrimSpace(req.Code)
+	if !valid || len(code) != 6 {
+		c.JSON(http.StatusBadRequest, apiErr("INVALID_CODE", "El código ingresado es incorrecto"))
+		return
+	}
+	// Per-email budget stops brute forcing the 6-digit OTP from many IPs.
+	if !h.authLimiter.AllowEmail(c, email) {
+		return
+	}
 
 	var userID uuid.UUID
 	var fullName, role string
@@ -161,7 +195,8 @@ func (h *Handler) VerifyEmail(c *gin.Context) {
 		SELECT id, full_name, role, is_active FROM users WHERE email = $1
 	`, email).Scan(&userID, &fullName, &role, &isActive)
 	if err != nil {
-		c.JSON(http.StatusNotFound, apiErr("USER_NOT_FOUND", "No se encontró ningún usuario con ese correo"))
+		// Same answer as a wrong code: avoids account enumeration.
+		c.JSON(http.StatusBadRequest, apiErr("INVALID_CODE", "El código ingresado es incorrecto"))
 		return
 	}
 
@@ -193,31 +228,30 @@ func (h *Handler) VerifyEmail(c *gin.Context) {
 	// Mark consumed and activate user
 	tx, err := h.store.Pool.Begin(c)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", err.Error()))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 	defer tx.Rollback(c)
 
 	_, err = tx.Exec(c, `UPDATE email_verifications SET consumed_at = now() WHERE id = $1`, verifID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", err.Error()))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
 	_, err = tx.Exec(c, `UPDATE users SET is_active = TRUE, updated_at = now() WHERE id = $1`, userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", err.Error()))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
 	if err := tx.Commit(c); err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", err.Error()))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
 	// Generate initial JWT
-	jwtSecret := h.internalToken // fallback or JWT_SECRET
-	token, err := auth.GenerateJWT(jwtSecret, userID, email, role, fullName, 7*24*time.Hour)
+	token, err := auth.GenerateJWT(userID, email, role, fullName, auth.SessionTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, apiErr("AUTH_ERROR", "Error al generar sesión"))
 		return
@@ -243,8 +277,15 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email, valid := normalizeEmail(req.Email)
 	password := req.Password
+	if !valid || len(password) > 256 {
+		c.JSON(http.StatusUnauthorized, apiErr("INVALID_CREDENTIALS", "Correo electrónico o contraseña incorrectos"))
+		return
+	}
+	if !h.authLimiter.AllowEmail(c, email) {
+		return
+	}
 
 	var userID uuid.UUID
 	var passwordHash, fullName, role string
@@ -255,11 +296,14 @@ func (h *Handler) Login(c *gin.Context) {
 		WHERE email = $1
 	`, email).Scan(&userID, &passwordHash, &fullName, &role, &isActive)
 	if err != nil {
-		if errorsIs(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Burn comparable CPU time so response latency does not reveal
+			// whether the account exists.
+			_, _ = auth.VerifyPassword(password, dummyHash)
 			c.JSON(http.StatusUnauthorized, apiErr("INVALID_CREDENTIALS", "Correo electrónico o contraseña incorrectos"))
 			return
 		}
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", err.Error()))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
@@ -283,8 +327,7 @@ func (h *Handler) Login(c *gin.Context) {
 	}
 
 	// Generate JWT
-	jwtSecret := h.internalToken
-	token, err := auth.GenerateJWT(jwtSecret, userID, email, role, fullName, 7*24*time.Hour)
+	token, err := auth.GenerateJWT(userID, email, role, fullName, auth.SessionTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, apiErr("AUTH_ERROR", "Error al generar sesión"))
 		return
@@ -310,7 +353,14 @@ func (h *Handler) ResendVerificationCode(c *gin.Context) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email, valid := normalizeEmail(req.Email)
+	if !valid {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "message": "Si el correo está registrado, se ha enviado un código de verificación."})
+		return
+	}
+	if !h.authLimiter.AllowEmail(c, email) {
+		return
+	}
 
 	var userID uuid.UUID
 	var isActive bool
@@ -346,24 +396,13 @@ func (h *Handler) ResendVerificationCode(c *gin.Context) {
 }
 
 func (h *Handler) GetMe(c *gin.Context) {
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-		c.JSON(http.StatusUnauthorized, apiErr("UNAUTHORIZED", "Missing Bearer token"))
-		return
-	}
+	userID := auth.UserID(c)
 
-	tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-	claims, err := auth.ValidateJWT(h.internalToken, tokenStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, apiErr("UNAUTHORIZED", err.Error()))
-		return
-	}
-
-	var fullName, role string
+	var email, fullName, role string
 	var isActive bool
-	err = h.store.Pool.QueryRow(c, `
-		SELECT full_name, role, is_active FROM users WHERE id = $1
-	`, claims.UserID).Scan(&fullName, &role, &isActive)
+	err := h.store.Pool.QueryRow(c, `
+		SELECT email, full_name, role, is_active FROM users WHERE id = $1
+	`, userID).Scan(&email, &fullName, &role, &isActive)
 	if err != nil {
 		c.JSON(http.StatusNotFound, apiErr("USER_NOT_FOUND", "Usuario no encontrado"))
 		return
@@ -371,8 +410,8 @@ func (h *Handler) GetMe(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"user": gin.H{
-			"id":        claims.UserID,
-			"email":     claims.Email,
+			"id":        userID,
+			"email":     email,
 			"full_name": fullName,
 			"role":      role,
 			"is_active": isActive,
@@ -380,7 +419,6 @@ func (h *Handler) GetMe(c *gin.Context) {
 	})
 }
 
-func errorsIs(err, target error) bool {
-	return err == target
-}
-
+// dummyHash is a valid Argon2id hash used to equalize login timing for
+// unknown accounts.
+var dummyHash, _ = auth.HashPassword("timing-equalizer-not-a-real-password")

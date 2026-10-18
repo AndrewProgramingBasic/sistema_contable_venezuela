@@ -173,4 +173,3 @@ func (w *Worker) Persist(ctx context.Context, st store.Statement, r pdfclient.Re
 		return nil
 	})
 }
-

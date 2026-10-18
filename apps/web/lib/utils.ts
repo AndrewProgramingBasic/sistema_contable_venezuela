@@ -156,8 +156,12 @@ export function computeISLR(
   const comisiones = libres.filter(x => x.t.cat === 'comision_bancaria').reduce((s, x) => s + x.free, 0);
   const gastosSinSoporte = libres.filter(x => ['gasto_deducible', 'costo_deducible'].includes(x.t.cat)).reduce((s, x) => s + x.free, 0);
 
-  const ingresos = r2(ventas.reduce((s, f) => s + f.base, 0) + ingresosSinFactura);
-  const deducciones = r2(gastosFact.reduce((s, f) => s + f.base, 0) + comisiones);
+  const ingresosFacturados = r2(ventas.reduce((s, f) => s + f.base, 0));
+  const costos = r2(gastosFact.filter(f => f.cls === 'costo').reduce((s, f) => s + f.base, 0));
+  const gastos = r2(gastosFact.filter(f => f.cls === 'gasto').reduce((s, f) => s + f.base, 0));
+  const igtf = r2(libres.filter(x => x.t.cat === 'igtf_pagado').reduce((s, x) => s + x.free, 0));
+  const ingresos = r2(ingresosFacturados + ingresosSinFactura);
+  const deducciones = r2(costos + gastos + comisiones);
   const neto = r2(ingresos - deducciones);
   const netoUT = r2(neto / ut);
   const margen = ingresos > 0 ? (neto / ingresos) * 100 : 0;
@@ -167,6 +171,10 @@ export function computeISLR(
   let options: any[] = [];
   let rebajasUT = 0;
   let note = '';
+  // Applied bracket (rate / sustraendo in UT) and the taxable base after desgravámenes.
+  let bracket = { rate: 0, sus: 0 };
+  let desgravamenUT = 0;
+  let baseGravableUT = Math.max(0, netoUT);
 
   if (profile.type === 'PNR') {
     rebajasUT = 10 + 10 * (profile.dependents || 0);
@@ -195,10 +203,14 @@ export function computeISLR(
     const best = options[0].taxUT <= options[1].taxUT ? 0 : 1;
     options[best].chosen = true;
     impuesto = r2(options[best].taxUT * ut);
+    bracket = { rate: options[best].rate, sus: options[best].sus };
+    desgravamenUT = options[best].desgUT as number;
+    baseGravableUT = r2(Math.max(0, netoUT - desgravamenUT));
     note = `Incluye ${fmt(ingresosSinFactura)} Bs de nómina (disponibilidad). Gastos personales y transferencias propias no deducen.`;
   } else {
-    impuesto = r2(tariff(T2, Math.max(0, netoUT)).tax * ut);
-    const igtf = libres.filter(x => x.t.cat === 'igtf_pagado').reduce((s, x) => s + x.free, 0);
+    const tr = tariff(T2, Math.max(0, netoUT));
+    impuesto = r2(tr.tax * ut);
+    bracket = { rate: tr.rate, sus: tr.sus };
     note = `IGTF pagado (${fmt(igtf)} Bs) excluido: no deducible.` +
       (gastosSinSoporte > 0 ? ` ${fmt(gastosSinSoporte)} Bs de gastos sin factura no se deducen hasta asociar soporte.` : '');
   }
@@ -215,6 +227,17 @@ export function computeISLR(
     options,
     rebajasUT,
     note,
+    // Detailed breakdown for the ISLR worksheet export
+    ingresosFacturados,
+    ingresosSinFactura: r2(ingresosSinFactura),
+    costos,
+    gastos,
+    comisiones: r2(comisiones),
+    igtf,
+    gastosSinSoporte: r2(gastosSinSoporte),
+    bracket,
+    desgravamenUT,
+    baseGravableUT,
   };
 }
 

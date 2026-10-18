@@ -30,4 +30,3 @@ func CalculatePJ(enriquecimientoVES, ut, anticiposVES decimal.Decimal, t2 Tariff
 		APagarVES:   impVES.Sub(anticiposVES),
 	}, nil
 }
-

@@ -161,4 +161,3 @@ func (l Ledger) NetProfit() (Profit, error) {
 		MargenPct:              margen,
 	}, nil
 }
-

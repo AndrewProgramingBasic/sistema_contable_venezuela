@@ -11,10 +11,10 @@ var (
 
 // Bracket represents an ISLR tariff tier.
 type Bracket struct {
-	LowerUT       decimal.Decimal
-	UpperUT       *decimal.Decimal // nil means infinity
-	Rate          decimal.Decimal
-	SustraendoUT  decimal.Decimal
+	LowerUT      decimal.Decimal
+	UpperUT      *decimal.Decimal // nil means infinity
+	Rate         decimal.Decimal
+	SustraendoUT decimal.Decimal
 }
 
 // Tariff represents a set of tax brackets ordered by LowerUT.

@@ -1,6 +1,18 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
+// Mirrors next.config.js headers so rewrites/redirects issued here are covered too.
+function withSecurityHeaders(res: NextResponse): NextResponse {
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  res.headers.set('X-Frame-Options', 'DENY');
+  res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.headers.set(
+    'Permissions-Policy',
+    'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()'
+  );
+  return res;
+}
+
 export function middleware(request: NextRequest) {
   const url = request.nextUrl.clone();
   const hostname = request.headers.get('host') || '';
@@ -12,7 +24,7 @@ export function middleware(request: NextRequest) {
     url.pathname.startsWith('/favicon.ico') ||
     url.pathname.includes('.')
   ) {
-    return NextResponse.next();
+    return withSecurityHeaders(NextResponse.next());
   }
 
   // Detect sistema subdomain (e.g. sistema.calculadordeimpuestosseniat.com or sistema.localhost)
@@ -26,21 +38,20 @@ export function middleware(request: NextRequest) {
     // If accessing root '/' on apex domain, rewrite internally to /landing
     if (url.pathname === '/') {
       url.pathname = '/landing';
-      return NextResponse.rewrite(url);
+      return withSecurityHeaders(NextResponse.rewrite(url));
     }
   } else {
     // On sistema subdomain:
     // If user explicitly accesses /landing, redirect to app home '/'
     if (url.pathname === '/landing') {
       url.pathname = '/';
-      return NextResponse.redirect(url);
+      return withSecurityHeaders(NextResponse.redirect(url));
     }
   }
 
-  return NextResponse.next();
+  return withSecurityHeaders(NextResponse.next());
 }
 
 export const config = {
   matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 };
-

@@ -21,3 +21,49 @@ body {
   color: #1e293b;
 }
 
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Consistent keyboard focus ring across the app */
+:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+/* Wide tables/panels scroll inside their container instead of the page */
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Printing the dashboard directly: hide chrome and interactive controls */
+@media print {
+  body {
+    background: #fff !important;
+  }
+  header,
+  button,
+  select,
+  input[type='checkbox'],
+  [data-component='MatchBar'] {
+    display: none !important;
+  }
+  section,
+  [data-component] {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+}

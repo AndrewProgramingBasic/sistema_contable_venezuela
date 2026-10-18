@@ -12,32 +12,32 @@ import (
 )
 
 type Statement struct {
-	ID               uuid.UUID       `json:"id"`
-	TaxProfileID     uuid.UUID       `json:"tax_profile_id"`
-	AccountID        *uuid.UUID      `json:"account_id"`
-	BankCode         *string         `json:"bank_code"`
-	FileSHA256       string          `json:"file_sha256"`
-	StorageKey       string          `json:"storage_key"`
-	OriginalFilename string          `json:"original_filename"`
-	PageCount        *int            `json:"page_count"`
-	PeriodStart      *time.Time      `json:"period_start"`
-	PeriodEnd        *time.Time      `json:"period_end"`
-	Currency         *string         `json:"currency"`
+	ID               uuid.UUID        `json:"id"`
+	TaxProfileID     uuid.UUID        `json:"tax_profile_id"`
+	AccountID        *uuid.UUID       `json:"account_id"`
+	BankCode         *string          `json:"bank_code"`
+	FileSHA256       string           `json:"file_sha256"`
+	StorageKey       string           `json:"storage_key"`
+	OriginalFilename string           `json:"original_filename"`
+	PageCount        *int             `json:"page_count"`
+	PeriodStart      *time.Time       `json:"period_start"`
+	PeriodEnd        *time.Time       `json:"period_end"`
+	Currency         *string          `json:"currency"`
 	OpeningBalance   *decimal.Decimal `json:"opening_balance"`
 	ClosingBalance   *decimal.Decimal `json:"closing_balance"`
 	HeaderDebits     *decimal.Decimal `json:"header_debits"`
 	HeaderCredits    *decimal.Decimal `json:"header_credits"`
-	HeaderTxCount    *int            `json:"header_tx_count"`
-	Status           string          `json:"status"`
-	Validation       any             `json:"validation"`
-	ParserName       *string         `json:"parser_name"`
-	ParserVersion    *string         `json:"parser_version"`
-	ErrorCode        *string         `json:"error_code"`
-	ErrorDetail      *string         `json:"error_detail"`
-	Attempts         int             `json:"attempts"`
-	UploadedBy       uuid.UUID       `json:"uploaded_by"`
-	CreatedAt        time.Time       `json:"created_at"`
-	ParsedAt         *time.Time      `json:"parsed_at"`
+	HeaderTxCount    *int             `json:"header_tx_count"`
+	Status           string           `json:"status"`
+	Validation       any              `json:"validation"`
+	ParserName       *string          `json:"parser_name"`
+	ParserVersion    *string          `json:"parser_version"`
+	ErrorCode        *string          `json:"error_code"`
+	ErrorDetail      *string          `json:"error_detail"`
+	Attempts         int              `json:"attempts"`
+	UploadedBy       uuid.UUID        `json:"uploaded_by"`
+	CreatedAt        time.Time        `json:"created_at"`
+	ParsedAt         *time.Time       `json:"parsed_at"`
 }
 
 type NewStatement struct {
@@ -124,4 +124,3 @@ func (s *Store) GetStatement(ctx context.Context, id uuid.UUID) (Statement, erro
 			&st.ErrorCode, &st.ErrorDetail, &st.Attempts, &st.UploadedBy, &st.CreatedAt, &st.ParsedAt)
 	return st, err
 }
-

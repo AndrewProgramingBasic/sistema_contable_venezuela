@@ -112,21 +112,56 @@ export interface UploadStatementResponse {
   message?: string;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Bearer header for the current session (empty outside the browser). */
+function authHeader(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const token = localStorage.getItem('fiscal_saas_jwt');
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Expired/invalid session: drop credentials so the UI can ask to log in again. */
+function handleUnauthorized(status: number) {
+  if (status !== 401 || typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('fiscal_saas_jwt');
+    localStorage.removeItem('fiscal_saas_user');
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  handleUnauthorized(res.status);
+  const text = await res.text();
+  try {
+    const j = JSON.parse(text);
+    return j?.error?.message || j?.message || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function fetchApi<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const url = `${API_BASE}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
-  const token = typeof window !== 'undefined' ? localStorage.getItem('fiscal_saas_jwt') : null;
 
   const res = await fetch(url, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...authHeader(),
       ...options?.headers,
     },
     cache: 'no-store',
   });
 
   if (!res.ok) {
+    handleUnauthorized(res.status);
     const errorText = await res.text();
     let parsedError: any;
     try {
@@ -204,18 +239,13 @@ export const api = {
     }),
 
   createInvoiceWithFile: async (profileId: string, formData: FormData): Promise<{ id: string; support_file_url?: string; status: string }> => {
-    const res = await fetch(`${API_BASE}/v1/profiles/${profileId}/invoices`, {
+    const res = await fetch(`${API_BASE}/v1/profiles/${encodeURIComponent(profileId)}/invoices`, {
       method: 'POST',
       body: formData,
+      headers: authHeader(),
     });
     if (!res.ok) {
-      const err = await res.text();
-      let msg = err;
-      try {
-        const j = JSON.parse(err);
-        msg = j.error?.message || j.message || err;
-      } catch {}
-      throw new Error(msg || `Failed to create invoice (status ${res.status})`);
+      throw new Error(await errorMessage(res, `No se pudo registrar la factura (HTTP ${res.status})`));
     }
     return res.json();
   },
@@ -223,39 +253,54 @@ export const api = {
   ocrInvoice: async (profileId: string, file: File): Promise<InvoiceOCRResult> => {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}/v1/profiles/${profileId}/invoices/ocr`, {
+    const res = await fetch(`${API_BASE}/v1/profiles/${encodeURIComponent(profileId)}/invoices/ocr`, {
       method: 'POST',
       body: formData,
+      headers: authHeader(),
     });
     if (!res.ok) {
-      const err = await res.text();
-      let msg = err;
-      try {
-        const j = JSON.parse(err);
-        msg = j.error?.message || j.message || err;
-      } catch {}
-      throw new Error(msg || `OCR failed with status ${res.status}`);
+      throw new Error(await errorMessage(res, `OCR falló (HTTP ${res.status})`));
     }
     return res.json();
   },
 
   getInvoiceFileUrl: (invoiceId: string) => `${API_BASE}/v1/invoices/${invoiceId}/file`,
 
-  uploadStatement: async (file: File, accountId?: string): Promise<UploadStatementResponse> => {
+  /** Downloads a support file with the session token and returns a local object URL. */
+  fetchInvoiceFileObjectUrl: async (invoiceId: string): Promise<{ url: string; isPdf: boolean }> => {
+    const res = await fetch(`${API_BASE}/v1/invoices/${encodeURIComponent(invoiceId)}/file`, {
+      headers: authHeader(),
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error(await errorMessage(res, `No se pudo abrir el soporte (HTTP ${res.status})`));
+    }
+    const blob = await res.blob();
+    return { url: URL.createObjectURL(blob), isPdf: blob.type === 'application/pdf' };
+  },
+
+  uploadStatement: async (
+    file: File,
+    accountId?: string,
+    taxProfileId?: string
+  ): Promise<UploadStatementResponse> => {
     const formData = new FormData();
     formData.append('file', file);
     if (accountId) {
       formData.append('account_id', accountId);
     }
+    if (taxProfileId && UUID_RE.test(taxProfileId)) {
+      formData.append('tax_profile_id', taxProfileId);
+    }
 
     const res = await fetch(`${API_BASE}/v1/statements`, {
       method: 'POST',
       body: formData,
+      headers: authHeader(),
     });
 
     if (!res.ok) {
-      const err = await res.text();
-      throw new Error(err || `Upload failed with status ${res.status}`);
+      throw new Error(await errorMessage(res, `La carga falló (HTTP ${res.status})`));
     }
 
     return res.json();

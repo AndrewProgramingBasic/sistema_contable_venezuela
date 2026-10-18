@@ -29,3 +29,7 @@ services/core-api/worker
 # Datos locales y uploads
 data/
 statements_data/
+
+# Extractos y soportes subidos por usuarios (datos fiscales sensibles)
+services/core-api/storage/
+services/core-api/tmp/

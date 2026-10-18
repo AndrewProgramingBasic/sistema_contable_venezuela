@@ -86,4 +86,3 @@ func PartnerBalance(ops []InterProfileOp) (decimal.Decimal, []string) {
 	}
 	return bal, warns
 }
-

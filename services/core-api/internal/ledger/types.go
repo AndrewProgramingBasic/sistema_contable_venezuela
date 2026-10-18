@@ -56,23 +56,23 @@ func (p Period) Has(t time.Time) bool {
 }
 
 type Invoice struct {
-	ID               string
-	TaxProfileID     string
-	Direction        string // "venta" | "compra"
-	Class            string // "costo" | "gasto" | "activo" | "personal"
-	Rubro            string
-	ActivityCode     string
-	Date             time.Time
-	InvoiceNumber    string
-	ControlNumber    string
-	CounterpartyRIF  string
-	Currency         string
-	RateAtIssue      decimal.Decimal
-	Base             decimal.Decimal
-	IVA              decimal.Decimal
-	Total            decimal.Decimal
-	IVARet           decimal.Decimal
-	ISLRRet          decimal.Decimal
+	ID              string
+	TaxProfileID    string
+	Direction       string // "venta" | "compra"
+	Class           string // "costo" | "gasto" | "activo" | "personal"
+	Rubro           string
+	ActivityCode    string
+	Date            time.Time
+	InvoiceNumber   string
+	ControlNumber   string
+	CounterpartyRIF string
+	Currency        string
+	RateAtIssue     decimal.Decimal
+	Base            decimal.Decimal
+	IVA             decimal.Decimal
+	Total           decimal.Decimal
+	IVARet          decimal.Decimal
+	ISLRRet         decimal.Decimal
 }
 
 func (f Invoice) NetPayable() decimal.Decimal {
@@ -90,15 +90,15 @@ type Tx struct {
 }
 
 type Match struct {
-	ID                 string
-	TaxProfileID       string
-	InvoiceID          string
-	TxID               string
-	InterprofileOpID   string
-	Date               time.Time
-	AmountInvoiceCcy   decimal.Decimal
-	AmountVES          decimal.Decimal
-	IGTFVES            decimal.Decimal
+	ID               string
+	TaxProfileID     string
+	InvoiceID        string
+	TxID             string
+	InterprofileOpID string
+	Date             time.Time
+	AmountInvoiceCcy decimal.Decimal
+	AmountVES        decimal.Decimal
+	IGTFVES          decimal.Decimal
 }
 
 type Ledger struct {
@@ -129,4 +129,3 @@ var (
 	ErrNotPurchase  = errors.New("solo se pueden pagar por cuenta compras de la empresa")
 	ErrOverPayment  = errors.New("el pago excede el neto pendiente de la factura")
 )
-

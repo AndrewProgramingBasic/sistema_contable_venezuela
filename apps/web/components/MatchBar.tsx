@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { fmt } from '@/lib/utils';
+import { InfoTip, TAX_TIPS } from '@/components/InfoTip';
 
 export interface MatchSelectionSummary {
   bank: number;
@@ -37,7 +38,7 @@ export const MatchBar: React.FC<MatchBarProps> = ({
   return (
     <section
       data-component="MatchBar"
-      className="sticky bottom-3 z-20 bg-slate-900 text-white rounded-xl shadow-2xl px-5 py-3.5 border border-slate-800 transition-all duration-200"
+      className="sticky bottom-3 z-20 bg-slate-900 text-white rounded-xl shadow-2xl px-4 sm:px-5 py-3.5 border border-slate-800 transition-all duration-200"
     >
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
         <div>
@@ -50,7 +51,7 @@ export const MatchBar: React.FC<MatchBarProps> = ({
         <div className="text-slate-500 font-bold">+</div>
 
         <div>
-          <div className="text-[11px] text-slate-400">Ret. IVA</div>
+          <div className="text-[11px] text-slate-400 flex items-center gap-1">Ret. IVA <InfoTip text={TAX_TIPS.retencionIva} label="Por qué el banco recibe menos" side="top" align="left" /></div>
           <div className="num text-slate-200">{fmt(summary.ivaRet)}</div>
         </div>
 

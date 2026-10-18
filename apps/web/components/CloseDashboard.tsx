@@ -17,35 +17,22 @@ import {
   computeISLR,
   DEDUCIBLE_RUBROS,
 } from '@/lib/utils';
-import { Building2, Receipt, Calendar, Calculator, Wallet, Download } from 'lucide-react';
+import { Building2, Calendar, Wallet, Download, Printer } from 'lucide-react';
+import { downloadCSV } from '@/lib/csv';
+import {
+  buildISLR,
+  buildLibroIVA,
+  buildMunicipal,
+  ISLR_COLUMNS,
+  LIBRO_IVA_COLUMNS,
+  MUNICIPAL_COLUMNS,
+  periodLabel,
+} from '@/lib/reports';
+import { openPrintView } from '@/lib/printView';
+import { InfoTip, TAX_TIPS } from '@/components/InfoTip';
 
-function downloadCSV(filename: string, rows: (string | number)[][]) {
-  const csvContent =
-    '\uFEFF' +
-    rows
-      .map((row) =>
-        row
-          .map((item) => {
-            const str = String(item ?? '');
-            if (str.includes(',') || str.includes(';') || str.includes('"') || str.includes('\n')) {
-              return `"${str.replace(/"/g, '""')}"`;
-            }
-            return str;
-          })
-          .join(';')
-      )
-      .join('\r\n');
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
+const exportBtn =
+  'w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 hover:border-blue-300 rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-2xs focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400';
 
 interface CloseDashboardProps {
   profile: Profile;
@@ -108,96 +95,47 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
   });
 
   const handleExportIVA = () => {
-    const baseVentas = invoices.filter(f => f.dir === 'venta' && f.date.startsWith(month)).reduce((s, f) => s + f.base, 0);
-    const baseCompras = invoices.filter(f => f.dir === 'compra' && f.date.startsWith(month)).reduce((s, f) => s + f.base, 0);
-
-    const rows: (string | number)[][] = [
-      ['REPORTE FISCAL: BORRADOR FORMA 30 - DECLARACIÓN DE IVA'],
-      ['Contribuyente', profile.legalName, 'RIF', profile.rif],
-      ['Período Impositivo', month, 'Fecha de Emisión', new Date().toLocaleDateString('es-VE')],
-      [''],
-      ['Concepto', 'Base Imponible (Bs)', 'Monto IVA (Bs)'],
-      ['Ventas Internas Gravadas (Débito Fiscal)', baseVentas, iva.debito],
-      ['Compras Internas Gravadas (Crédito Fiscal)', baseCompras, -iva.credito],
-      ['Cuota Tributaria Determinada', '', iva.cuota],
-      ['Retenciones de IVA Acumuladas / Disponibles', '', iva.retDisp],
-      ['Retenciones de IVA Descontadas / Aplicadas', '', -iva.retAplic],
-      ['Total Saldo a Pagar al SENIAT', '', iva.aPagar],
-      ['Excedente de Crédito Fiscal al Mes Siguiente', '', iva.excedente],
-      ['Retenciones de IVA Pendientes de Aplicar', '', iva.retSig],
-      [''],
-      ['LIBRO DE FACTURAS CONSOLIDADAS DEL PERÍODO'],
-      ['Fecha', 'Documento', 'Contraparte', 'RIF', 'Tipo', 'Base (Bs)', 'IVA 16% (Bs)', 'Total (Bs)'],
-    ];
-
-    for (const f of invoices) {
-      if (f.date.startsWith(month)) {
-        rows.push([
-          f.date,
-          f.num,
-          f.party,
-          f.rif,
-          f.dir.toUpperCase(),
-          f.base,
-          f.iva,
-          f.total,
-        ]);
-      }
-    }
-
-    downloadCSV(`borrador_forma30_iva_${profile.rif}_${month}.csv`, rows);
+    downloadCSV(
+      `libro_iva_forma30_${profile.rif}_${month}.csv`,
+      buildLibroIVA(profile, invoices, matches, month)
+    );
   };
 
   const handleExportMunicipal = () => {
-    const rows: (string | number)[][] = [
-      ['REPORTE DE DECLARACIÓN DE ACTIVIDADES ECONÓMICAS (IMPUESTO MUNICIPAL)'],
-      ['Contribuyente', profile.legalName, 'RIF', profile.rif],
-      ['Municipio', profile.municipality || 'Chacao / Sucre', 'Período', month],
-      [''],
-      ['Código Ramos', 'Descripción de Actividad', 'Criterio', 'Facturado (Bs)', 'Cobrado (Bs)', 'Alícuota (%)', 'Impuesto Determinado (Bs)'],
-    ];
-
-    for (const l of muni.lines) {
-      rows.push([
-        l.code,
-        l.desc,
-        l.criterion,
-        l.facturado,
-        l.cobrado,
-        `${(l.aliquot * 100).toFixed(2)}%`,
-        l.impuesto,
-      ]);
-    }
-
-    rows.push(['']);
-    rows.push(['TOTAL IMPUESTO MUNICIPAL DEL MES', '', '', '', '', '', muni.total]);
-    if (muni.minApplied) {
-      rows.push(['Nota', 'Aplica mínimo tributable según ordenanza municipal vigente.']);
-    }
-
-    downloadCSV(`resumen_impuesto_municipal_${profile.rif}_${month}.csv`, rows);
+    downloadCSV(
+      `resumen_municipal_${profile.rif}_${month}.csv`,
+      buildMunicipal(profile, invoices, matches, month)
+    );
   };
 
   const handleExportISLR = () => {
-    const rows: (string | number)[][] = [
-      ['HOJA DE TRABAJO Y LIQUIDACIÓN ESTIMADA DE ISLR'],
-      ['Contribuyente', profile.legalName, 'RIF', profile.rif],
-      ['Tipo de Contribuyente', profile.type === 'PNR' ? 'Persona Natural Residente (Tarifa Nº 1)' : 'Persona Jurídica (Tarifa Nº 2)'],
-      ['Valor Unidad Tributaria (UT)', `${params.ut} Bs`],
-      [''],
-      ['Concepto Fiscal', 'Monto en Bolívares (Bs)', 'Equivalente en UT'],
-      ['Ingresos Brutos Gravables', islr.ingresos, (islr.ingresos / params.ut).toFixed(2)],
-      ['Costos y Gastos Deducibles', -islr.deducciones, (-islr.deducciones / params.ut).toFixed(2)],
-      ['Enriquecimiento Neto Gravable', islr.neto, islr.netoUT],
-      ['Margen de Ganancia Fiscal Real', `${islr.margen.toFixed(2)}%`, ''],
-      ['Impuesto Determinado', islr.impuesto, ''],
-      ['ISLR Retenido por Clientes (Comprobantes)', -islr.retenido, ''],
-      [islr.aPagar >= 0 ? 'Total Estimado a Pagar al SENIAT' : 'Saldo a Favor del Contribuyente', islr.aPagar, ''],
-      [''],
-      ['Notas y Criterio Legal', islr.note || ''],
-    ];
+    downloadCSV(
+      `hoja_trabajo_islr_${profile.rif}.csv`,
+      buildISLR(profile, invoices, transactions, matches, params)
+    );
+  };
 
-    downloadCSV(`hoja_trabajo_islr_${profile.rif}.csv`, rows);
+  const handlePrint = () => {
+    const opened = openPrintView({
+      heading: 'Resumen de cierre fiscal mensual',
+      taxpayer: profile.legalName,
+      rif: profile.rif,
+      period: periodLabel(month),
+      kpis: [
+        { label: 'IVA a pagar (Forma 30)', value: iva.aPagar },
+        { label: 'Impuesto municipal', value: muni.total },
+        { label: islr.aPagar >= 0 ? 'ISLR estimado' : 'ISLR saldo a favor', value: Math.abs(islr.aPagar) },
+        { label: 'Total tributos del mes', value: iva.aPagar + muni.total },
+      ],
+      sections: [
+        { title: 'Libro de Ventas y Compras IVA', rows: buildLibroIVA(profile, invoices, matches, month), columns: LIBRO_IVA_COLUMNS },
+        { title: 'Actividades Económicas (Alcaldía)', rows: buildMunicipal(profile, invoices, matches, month), columns: MUNICIPAL_COLUMNS },
+        { title: 'Hoja de trabajo ISLR', rows: buildISLR(profile, invoices, transactions, matches, params), columns: ISLR_COLUMNS },
+      ],
+    });
+    if (!opened) {
+      window.alert('Permite las ventanas emergentes para abrir la vista imprimible.');
+    }
   };
 
   return (
@@ -210,6 +148,15 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             conciliar o reclasificar.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={handlePrint}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-1"
+        >
+          <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Vista imprimible / PDF</span>
+        </button>
         <label className="text-xs text-slate-600 flex items-center gap-2 font-medium">
           <Calendar className="w-4 h-4 text-slate-400" />
           <span>Mes</span>
@@ -222,14 +169,17 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             <option value="2026-09">Septiembre 2026</option>
           </select>
         </label>
+        </div>
       </div>
 
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* IVA Card */}
-        <div data-component="IvaCard" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+        <div data-component="IvaCard" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs hover:shadow-sm transition-shadow min-w-0">
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-slate-900 text-sm">IVA mensual</h3>
-            <span className="text-[11px] rounded bg-indigo-50 text-indigo-700 px-2 py-0.5 font-medium">
+            <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
+              IVA mensual <InfoTip text={TAX_TIPS.forma30} label="Qué es la Forma 30" align="left" />
+            </h3>
+            <span className="text-[11px] rounded-full bg-indigo-50 text-indigo-800 ring-1 ring-inset ring-indigo-200 px-2 py-0.5 font-semibold">
               SENIAT · Forma 30
             </span>
           </div>
@@ -240,7 +190,9 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
               <dd className="num font-medium text-slate-800">{fmt(iva.debito)}</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-500 text-xs">Crédito fiscal</dt>
+              <dt className="text-slate-500 text-xs flex items-center gap-1">
+                Crédito fiscal <InfoTip text={TAX_TIPS.creditoFiscal} label="Qué genera crédito fiscal" align="left" />
+              </dt>
               <dd className="num text-slate-800">−{fmt(iva.credito)}</dd>
             </div>
             <div className="flex justify-between border-t border-slate-100 pt-1.5">
@@ -248,7 +200,9 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
               <dd className="num font-semibold text-slate-900">{fmt(iva.cuota)}</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-500 text-xs">Retenciones disponibles</dt>
+              <dt className="text-slate-500 text-xs flex items-center gap-1">
+                Retenciones disponibles <InfoTip text={TAX_TIPS.retencionIva} label="Cómo funciona la retención de IVA" align="left" />
+              </dt>
               <dd className="num text-slate-800">{fmt(iva.retDisp)}</dd>
             </div>
             <div className="flex justify-between">
@@ -291,18 +245,19 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
           <button
             type="button"
             onClick={handleExportIVA}
-            className="w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold transition cursor-pointer shadow-2xs"
+            className={exportBtn}
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Descargar Borrador Forma 30 / Libros Excel</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Libro de Ventas y Compras · Forma 30 (CSV)</span>
           </button>
         </div>
 
         {/* Municipal Card */}
-        <div data-component="MunicipalCard" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+        <div data-component="MunicipalCard" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs hover:shadow-sm transition-shadow min-w-0">
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-slate-900 text-sm">
+            <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
               Alcaldía · Actividades Económicas
+              <InfoTip text={TAX_TIPS.municipal} label="Cómo se calcula el impuesto municipal" align="left" />
             </h3>
             <span className="text-[11px] rounded bg-slate-100 text-slate-600 px-2 py-0.5 font-medium">
               {profile.municipality}
@@ -370,10 +325,10 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
           <button
             type="button"
             onClick={handleExportMunicipal}
-            className="w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold transition cursor-pointer shadow-2xs"
+            className={exportBtn}
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Descargar Resumen Municipal</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Resumen municipal (CSV)</span>
           </button>
         </div>
 
@@ -383,7 +338,9 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
           className="bg-white rounded-xl border border-slate-200 p-4 md:col-span-2 xl:col-span-1 shadow-xs"
         >
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-slate-900 text-sm">ISLR estimado</h3>
+            <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
+              ISLR estimado <InfoTip text={TAX_TIPS.desgravamen} label="Desgravámenes y tarifa ISLR" align="left" />
+            </h3>
             <span className="text-[11px] rounded bg-indigo-50 text-indigo-700 px-2 py-0.5 font-medium">
               {profile.type === 'PNR' ? 'Tarifa Nº 1 · DPJ-26' : 'Tarifa Nº 2 · DPJ-99025'}
             </span>
@@ -473,7 +430,9 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
               <span className="num font-medium text-slate-800">Bs {fmt(islr.impuesto)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500 text-xs">ISLR retenido por clientes</span>
+              <span className="text-slate-500 text-xs flex items-center gap-1">
+                ISLR retenido por clientes <InfoTip text={TAX_TIPS.islrRetenido} label="Qué es el ISLR retenido" align="left" />
+              </span>
               <span className="num text-slate-800">−{fmt(islr.retenido)}</span>
             </div>
             <div className="flex justify-between font-bold text-slate-900 border-t border-slate-200 pt-1">
@@ -482,15 +441,22 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             </div>
           </div>
 
-          <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">{islr.note}</p>
+          <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+            {islr.note}
+            {profile.type === 'PJ' && (
+              <span className="inline-flex align-middle ml-1">
+                <InfoTip text={TAX_TIPS.igtf} label="Por qué el IGTF no es deducible" align="right" />
+              </span>
+            )}
+          </p>
 
           <button
             type="button"
             onClick={handleExportISLR}
-            className="w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold transition cursor-pointer shadow-2xs"
+            className={exportBtn}
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Descargar Hoja de Trabajo ISLR</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Hoja de trabajo ISLR (CSV)</span>
           </button>
         </div>
       </div>
@@ -498,7 +464,7 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
       {/* Partner balance & personal budget */}
       <div className="grid md:grid-cols-2 gap-4">
         {/* Partner balance */}
-        <div data-component="PartnerBalance" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+        <div data-component="PartnerBalance" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs hover:shadow-sm transition-shadow min-w-0">
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-blue-600" />
             <h3 className="font-semibold text-slate-900 text-sm">
@@ -549,7 +515,7 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
 
         {/* Personal budget */}
         {profile.type === 'PNR' && (
-          <div data-component="PersonalBudget" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+          <div data-component="PersonalBudget" className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs hover:shadow-sm transition-shadow min-w-0">
             <div className="flex items-center gap-2">
               <Wallet className="w-4 h-4 text-teal-600" />
               <h3 className="font-semibold text-slate-900 text-sm">

@@ -5,6 +5,7 @@ Comprehensive E2E Smoke Test for Fiscal SaaS:
 - Reverse Proxy Verification (Isolation of core-api, routing through Next.js /api)
 - Subdomain Routing & Landing Page checks
 """
+import os
 import sys
 import time
 import httpx
@@ -16,7 +17,7 @@ DIRECT_API = "http://localhost:8080"
 def get_db():
     conn = pg8000.native.Connection(
         user="aandra05",
-        password="oz9yP!;IQ6:7^#V#Qi?b9Q72b:*').4",
+        password=os.environ["PGPASSWORD"],
         host="localhost",
         port=5432,
         database="seniat_banco"
@@ -59,7 +60,7 @@ def test_superadmin_login():
     log("Verifying seeded Superadmin login (andradeandradeje@gmail.com)...")
     payload = {
         "email": "andradeandradeje@gmail.com",
-        "password": "A29593219ann."
+        "password": os.environ["ADMIN_PASSWORD"]
     }
     r = httpx.post(f"{BASE_WEB}/api/auth/login", json=payload, timeout=20.0)
     if r.status_code != 200:
