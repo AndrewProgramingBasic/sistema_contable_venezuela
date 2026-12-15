@@ -178,7 +178,7 @@ export async function fetchApi<T>(endpoint: string, options?: RequestInit): Prom
 export const api = {
   // Auth & User Management
   register: (payload: { email: string; password: string; full_name: string }) =>
-    fetchApi<{ status: string; user_id: string; email: string; message: string }>('/auth/register', {
+    fetchApi<{ status: string; user_id: string; email: string; message: string; dev_otp_code?: string }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -204,7 +204,7 @@ export const api = {
     }),
 
   resendCode: (payload: { email: string }) =>
-    fetchApi<{ status: string; message: string }>('/auth/resend-code', {
+    fetchApi<{ status: string; message: string; dev_otp_code?: string }>('/auth/resend-code', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

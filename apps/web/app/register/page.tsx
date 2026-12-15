@@ -48,14 +48,18 @@ export default function RegisterPage() {
 
     setLoading(true);
     try {
-      await api.register({
+      const res = await api.register({
         email: email.trim(),
         password,
         full_name: fullName.trim(),
       });
 
       // Redirect to verification OTP screen
-      router.push(`/verify?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+      const params = new URLSearchParams({ email: email.trim().toLowerCase() });
+      if (res.dev_otp_code) {
+        params.set('dev_code', res.dev_otp_code);
+      }
+      router.push(`/verify?${params.toString()}`);
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al procesar el registro.');
     } finally {

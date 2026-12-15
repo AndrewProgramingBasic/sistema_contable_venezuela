@@ -34,7 +34,7 @@ import {
   computeMuni,
 } from '@/lib/utils';
 import { buildBankLedger, openBalance, periodLabel } from '@/lib/reports';
-import { downloadCSV } from '@/lib/csv';
+import { BANK_LEDGER_EXCEL_COLUMNS, downloadXLSX } from '@/lib/excel';
 import { KpiStrip, KpiValues } from '@/components/KpiStrip';
 import { api } from '@/lib/api';
 import { AppHeader } from '@/components/AppHeader';
@@ -578,13 +578,15 @@ export default function Home() {
     };
   }, [currentProfile, matches, month, getPending]);
 
-  const handleExportLedger = () => {
+  const handleExportLedger = async () => {
     const p = currentProfile;
-    downloadCSV(
-      `libro_conciliacion_bancaria_${p.rif}.csv`,
-      buildBankLedger(p, p.txs, p.invoices, matches, getTxStatus)
-    );
-    say('Libro de conciliación bancaria exportado.');
+    await downloadXLSX({
+      filename: `libro_conciliacion_bancaria_${p.rif}.xlsx`,
+      sheetName: 'Conciliación Bancaria',
+      columns: BANK_LEDGER_EXCEL_COLUMNS,
+      rows: buildBankLedger(p, p.txs, p.invoices, matches, getTxStatus),
+    });
+    say('Libro de conciliación bancaria exportado en Excel (.xlsx).');
   };
 
   const handleUpdateDependents = (count: number) => {

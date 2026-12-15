@@ -24,6 +24,10 @@ function VerifyContent() {
     if (qEmail) {
       setEmail(qEmail);
     }
+    const devCode = searchParams.get('dev_code');
+    if (devCode && devCode.length === 6) {
+      setDigits(devCode.split(''));
+    }
   }, [searchParams]);
 
   useEffect(() => {
@@ -103,7 +107,10 @@ function VerifyContent() {
     setResendSuccess(false);
 
     try {
-      await api.resendCode({ email: email.trim().toLowerCase() });
+      const res = await api.resendCode({ email: email.trim().toLowerCase() });
+      if (res.dev_otp_code && res.dev_otp_code.length === 6) {
+        setDigits(res.dev_otp_code.split(''));
+      }
       setResendSuccess(true);
       setTimeout(() => setResendSuccess(false), 5000);
     } catch (err: any) {

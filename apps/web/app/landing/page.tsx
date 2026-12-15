@@ -376,7 +376,7 @@ export default function LandingPage() {
                   Paso 3: Declara sin errores
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                  Obtén tus libros y cifras exactas para el portal del SENIAT y tu Alcaldía. Exporta el borrador de Forma 30 de IVA, la hoja de trabajo de ISLR y el resumen de actividades económicas en Excel/CSV.
+                  Obtén tus libros y cifras exactas para el portal del SENIAT y tu Alcaldía. Exporta el borrador de Forma 30 de IVA, la hoja de trabajo de ISLR y el resumen de actividades económicas en Excel (.xlsx).
                 </p>
                 <div className="mt-4 pt-4 border-t border-slate-200/80 flex items-center gap-2 text-xs font-medium text-blue-700">
                   <span>✓ Exportables en un solo clic</span>

@@ -25,7 +25,7 @@ func SendVerificationEmail(toEmail, code string) error {
 
 	// In dev mode or when SMTP is not configured, log to stdout
 	if smtpHost == "" || smtpUser == "" || smtpPass == "" {
-		log.Printf("\n======================================================\n[DEV-EMAIL-OTP] To: %s\nVerification Code: %s (Expires in 15 mins)\n======================================================\n", toEmail, code)
+		log.Printf("[OTP-DEV] Email: %s Code: %s (Expires in 15 mins)", toEmail, code)
 		return nil
 	}
 

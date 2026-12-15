@@ -86,11 +86,11 @@ export const BankPanel: React.FC<BankPanelProps> = ({
                 type="button"
                 onClick={onExportLedger}
                 disabled={transactions.length === 0}
-                title="Exportar libro de conciliación bancaria (CSV para Excel)"
+                title="Exportar libro de conciliación bancaria en Excel (.xlsx)"
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Libro bancario CSV</span>
+                <span>Libro bancario Excel</span>
               </button>
             )}
             <div className="flex flex-wrap gap-1 text-xs" role="group" aria-label="Filtrar movimientos">

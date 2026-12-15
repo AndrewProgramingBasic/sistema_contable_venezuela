@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/mail"
+	"os"
 	"strings"
 	"time"
 
@@ -93,18 +94,23 @@ func (h *Handler) Register(c *gin.Context) {
 	err := h.store.Pool.QueryRow(c, `SELECT id, is_active FROM users WHERE email = $1`, email).Scan(&existingID, &isActive)
 	if err == nil {
 		if isActive {
-			c.JSON(http.StatusConflict, apiErr("EMAIL_ALREADY_EXISTS", "Ya existe una cuenta activa con este correo electrónico"))
+			c.JSON(http.StatusConflict, apiErr("EMAIL_ALREADY_EXISTS", "Ya existe una cuenta activa con este correo electrónico. Por favor inicia sesión."))
 			return
 		}
-		// If exists but not active, resend verification code and update password
+		// If exists but not active (idempotent unverified registration): update credentials and issue fresh OTP
 		hash, err := auth.HashPassword(req.Password)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, apiErr("SERVER_ERROR", "Error al procesar la contraseña"))
 			return
 		}
 
-		_, _ = h.store.Pool.Exec(c, `UPDATE users SET password_hash = $2, full_name = $3, updated_at = now() WHERE id = $1`,
+		_, err = h.store.Pool.Exec(c, `UPDATE users SET password_hash = $2, full_name = $3, updated_at = now() WHERE id = $1`,
 			existingID, hash, strings.TrimSpace(req.FullName))
+		if err != nil {
+			log.Printf("[Register] update inactive user: %v", err)
+			internalError(c, "DB_ERROR", err)
+			return
+		}
 
 		code := generateOTPCode()
 		expiresAt := time.Now().Add(15 * time.Minute)
@@ -113,18 +119,28 @@ func (h *Handler) Register(c *gin.Context) {
 			VALUES ($1, $2, $3)
 		`, existingID, code, expiresAt)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", "Error al registrar el código de verificación"))
+			log.Printf("[Register] insert verification for inactive user: %v", err)
+			internalError(c, "DB_ERROR", err)
 			return
 		}
 
-		_ = auth.SendVerificationEmail(email, code)
+		sendErr := auth.SendVerificationEmail(email, code)
 
-		c.JSON(http.StatusOK, gin.H{
+		res := gin.H{
 			"status":  "pending_verification",
 			"user_id": existingID,
 			"email":   email,
 			"message": "Código de verificación reenviado a tu correo electrónico.",
-		})
+		}
+		if os.Getenv("SMTP_HOST") == "" || os.Getenv("SMTP_USER") == "" || sendErr != nil {
+			res["dev_otp_code"] = code
+		}
+
+		c.JSON(http.StatusOK, res)
+		return
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		log.Printf("[Register] check user exists: %v", err)
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
@@ -143,7 +159,7 @@ func (h *Handler) Register(c *gin.Context) {
 	`, userID, email, hash, strings.TrimSpace(req.FullName))
 	if err != nil {
 		log.Printf("[Register] insert user: %v", err)
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", "Error al crear usuario"))
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
@@ -155,19 +171,25 @@ func (h *Handler) Register(c *gin.Context) {
 		VALUES ($1, $2, $3)
 	`, userID, code, expiresAt)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, apiErr("DB_ERROR", "Error al registrar código de verificación"))
+		log.Printf("[Register] insert verification: %v", err)
+		internalError(c, "DB_ERROR", err)
 		return
 	}
 
 	// 6. Send verification email via SMTP (or log in dev)
-	_ = auth.SendVerificationEmail(email, code)
+	sendErr := auth.SendVerificationEmail(email, code)
 
-	c.JSON(http.StatusCreated, gin.H{
+	res := gin.H{
 		"status":  "pending_verification",
 		"user_id": userID,
 		"email":   email,
 		"message": "Cuenta registrada. Hemos enviado un código de verificación de 6 dígitos a tu correo electrónico.",
-	})
+	}
+	if os.Getenv("SMTP_HOST") == "" || os.Getenv("SMTP_USER") == "" || sendErr != nil {
+		res["dev_otp_code"] = code
+	}
+
+	c.JSON(http.StatusCreated, res)
 }
 
 func (h *Handler) VerifyEmail(c *gin.Context) {
@@ -387,12 +409,17 @@ func (h *Handler) ResendVerificationCode(c *gin.Context) {
 		return
 	}
 
-	_ = auth.SendVerificationEmail(email, code)
+	sendErr := auth.SendVerificationEmail(email, code)
 
-	c.JSON(http.StatusOK, gin.H{
+	res := gin.H{
 		"status":  "ok",
 		"message": "Código de verificación reenviado exitosamente.",
-	})
+	}
+	if os.Getenv("SMTP_HOST") == "" || os.Getenv("SMTP_USER") == "" || sendErr != nil {
+		res["dev_otp_code"] = code
+	}
+
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *Handler) GetMe(c *gin.Context) {

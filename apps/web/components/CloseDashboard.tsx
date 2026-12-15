@@ -18,7 +18,12 @@ import {
   DEDUCIBLE_RUBROS,
 } from '@/lib/utils';
 import { Building2, Calendar, Wallet, Download, Printer } from 'lucide-react';
-import { downloadCSV } from '@/lib/csv';
+import {
+  downloadXLSX,
+  ISLR_EXCEL_COLUMNS,
+  LIBRO_IVA_EXCEL_COLUMNS,
+  MUNICIPAL_EXCEL_COLUMNS,
+} from '@/lib/excel';
 import {
   buildISLR,
   buildLibroIVA,
@@ -94,25 +99,31 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
     return { rubro, amount, isDeductible };
   });
 
-  const handleExportIVA = () => {
-    downloadCSV(
-      `libro_iva_forma30_${profile.rif}_${month}.csv`,
-      buildLibroIVA(profile, invoices, matches, month)
-    );
+  const handleExportIVA = async () => {
+    await downloadXLSX({
+      filename: `libro_iva_forma30_${profile.rif}_${month}.xlsx`,
+      sheetName: 'Libro IVA Forma 30',
+      columns: LIBRO_IVA_EXCEL_COLUMNS,
+      rows: buildLibroIVA(profile, invoices, matches, month),
+    });
   };
 
-  const handleExportMunicipal = () => {
-    downloadCSV(
-      `resumen_municipal_${profile.rif}_${month}.csv`,
-      buildMunicipal(profile, invoices, matches, month)
-    );
+  const handleExportMunicipal = async () => {
+    await downloadXLSX({
+      filename: `resumen_municipal_${profile.rif}_${month}.xlsx`,
+      sheetName: 'Resumen Municipal',
+      columns: MUNICIPAL_EXCEL_COLUMNS,
+      rows: buildMunicipal(profile, invoices, matches, month),
+    });
   };
 
-  const handleExportISLR = () => {
-    downloadCSV(
-      `hoja_trabajo_islr_${profile.rif}.csv`,
-      buildISLR(profile, invoices, transactions, matches, params)
-    );
+  const handleExportISLR = async () => {
+    await downloadXLSX({
+      filename: `hoja_trabajo_islr_${profile.rif}.xlsx`,
+      sheetName: 'Hoja de Trabajo ISLR',
+      columns: ISLR_EXCEL_COLUMNS,
+      rows: buildISLR(profile, invoices, transactions, matches, params),
+    });
   };
 
   const handlePrint = () => {
@@ -248,7 +259,7 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             className={exportBtn}
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Libro de Ventas y Compras · Forma 30 (CSV)</span>
+            <span>Libro de Ventas y Compras · Forma 30 (Excel)</span>
           </button>
         </div>
 
@@ -328,7 +339,7 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             className={exportBtn}
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Resumen municipal (CSV)</span>
+            <span>Resumen municipal (Excel)</span>
           </button>
         </div>
 
@@ -456,7 +467,7 @@ export const CloseDashboard: React.FC<CloseDashboardProps> = ({
             className={exportBtn}
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Hoja de trabajo ISLR (CSV)</span>
+            <span>Hoja de trabajo ISLR (Excel)</span>
           </button>
         </div>
       </div>

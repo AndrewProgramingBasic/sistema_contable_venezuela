@@ -1,4 +1,4 @@
-﻿# Dependencias y builds de Node / Next.js
+﻿  # Dependencias y builds de Node / Next.js
 node_modules/
 **/node_modules/
 .next/
